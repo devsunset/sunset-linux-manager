@@ -85,6 +85,9 @@ services:
       # 데모 계정은 명시적 opt-in(SEED_DEMO=1)에서만 생성됩니다.
       SEED_DEMO: ${SEED_DEMO:-0}
       DEMO_MODE: ${SEED_DEMO:-0}
+      # 컨테이너 내부 0.0.0.0 바인딩 예외. 호스트 게시(BIND_HOST)는
+      # 데모에서 반드시 loopback(기본값)으로 유지하세요.
+      DEMO_CONTAINER_BIND: ${SEED_DEMO:-0}
       SESSION_HOURS: ${SESSION_HOURS:-12}
     cap_drop:
       - ALL

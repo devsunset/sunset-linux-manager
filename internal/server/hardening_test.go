@@ -102,6 +102,23 @@ func TestConfigParsing(t *testing.T) {
 	})); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("데모 loopback 강제: %v", err)
 	}
+	// 데모 컨테이너 바인딩 예외는 명시적으로 켠 경우에만 허용
+	if _, err := loadConfig(envFrom(map[string]string{
+		"DATA_DIR":            filepath.Join(t.TempDir(), "cfg6b"),
+		"SEED_DEMO":           "true",
+		"SERVER_HOST":         "0.0.0.0",
+		"DEMO_CONTAINER_BIND": "true",
+	})); err != nil {
+		t.Fatalf("데모 컨테이너 바인딩 예외: %v", err)
+	}
+	if _, err := loadConfig(envFrom(map[string]string{
+		"DATA_DIR":            filepath.Join(t.TempDir(), "cfg6c"),
+		"SEED_DEMO":           "true",
+		"SERVER_HOST":         "192.168.0.10",
+		"DEMO_CONTAINER_BIND": "true",
+	})); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("데모 컨테이너 바인딩은 0.0.0.0만 허용: %v", err)
+	}
 	// 짧은 토큰 거부
 	if _, err := loadConfig(envFrom(map[string]string{
 		"DATA_DIR":       filepath.Join(t.TempDir(), "cfg7"),

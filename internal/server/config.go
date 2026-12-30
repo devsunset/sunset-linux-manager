@@ -23,6 +23,7 @@ type serverConfig struct {
 	sessionHours        int
 	seedDemo            bool
 	demoMode            bool
+	demoContainerBind   bool
 	consoleDist         string
 	bcryptRounds        int
 	logger              bool
@@ -95,7 +96,10 @@ func isLoopbackHost(host string) bool {
 // 데모 모드는 알려진 데모 비밀번호 때문에 loopback 바인딩에서만 허용한다.
 func assertProductionSecrets(cfg *serverConfig) error {
 	if cfg.demoMode {
-		if !isLoopbackHost(cfg.host) {
+		// 컨테이너 안에서는 포트 게시를 받으려면 0.0.0.0 바인딩이 필요하다.
+		// DEMO_CONTAINER_BIND=1은 호스트 쪽 게시가 loopback으로 제한됨을
+		// 전제로 명시적으로 켜는 예외다(compose 기본 BIND_HOST=127.0.0.1).
+		if !isLoopbackHost(cfg.host) && !(cfg.demoContainerBind && cfg.host == "0.0.0.0") {
 			return fmt.Errorf("[server] 데모 모드는 loopback(127.0.0.1/localhost/::1) 바인딩에서만 허용합니다. " +
 				"데모 비밀번호는 알려진 값이므로 외부에 공개할 수 없습니다. " +
 				"운영으로 실행하려면 SEED_DEMO=false와 강한 ADMIN_PASSWORD/AGENT_TOKEN을 설정하세요.")
@@ -204,6 +208,10 @@ func loadConfig(lookup envLookup) (*serverConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	demoContainerBind, err := boolEnv("DEMO_CONTAINER_BIND", false)
+	if err != nil {
+		return nil, err
+	}
 
 	filesRoot := filepath.Join(dataDir, "files")
 	if value, ok := get("FILES_ROOT"); ok && value != "" {
@@ -233,6 +241,7 @@ func loadConfig(lookup envLookup) (*serverConfig, error) {
 		sessionHours:        int(sessionHours),
 		seedDemo:            seedDemo,
 		demoMode:            demoMode,
+		demoContainerBind:   demoContainerBind,
 		consoleDist:         consoleDist,
 		bcryptRounds:        int(bcryptRounds),
 		logger:              getOr("LOG_LEVEL", "") != "silent",
