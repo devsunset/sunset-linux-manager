@@ -11,8 +11,17 @@
 
 ## Go 단일 바이너리 전환
 
-- [ ] 서버/에이전트 Go 재작성 (serve/agent/version/hash 서브커맨드,
-      콘솔 go:embed) — 담당 병렬 진행 중, 동등성 검증 후 기존 Node판 제거
+- [x] 서버/에이전트 Go 재작성 (serve/agent/version/hash 서브커맨드,
+      콘솔 go:embed), 동등성 검증 후 기존 Node판 제거
+- [x] 마무리 검증: go vet 경고 0건, Go 테스트 59건 전부 통과,
+      amd64(13,086,880바이트)/arm64(12,255,392바이트) 정적 바이너리 빌드,
+      빈 상태 기동→로그인→파일/사용자/서비스/터미널 실제 명령 실측,
+      root 실행 거부·데모 계정 부재(401) 확인, 캡쳐 Go 바이너리 기준 확인
+- [x] Node판 대비 벤치마크 실측 (같은 VM·mock 모드·파일 1만 개 폴더,
+      중앙값): 대시보드 2.7→2.1ms, 파일 목록 이름순 17.8→12.6ms,
+      크기순 188.2→62.9ms, 헬스 1.1→0.9ms, 메모리(RSS 합계)
+      약 296MB→약 34MB, 배포 크기 Node 운영 의존성 약 135MB+런타임
+      → 단일 바이너리 약 13MB
 - [x] 배포: scripts/build.sh (콘솔 빌드→embed 복사→CGO_ENABLED=0 정적
       바이너리, amd64/arm64, 버전 ldflags, SHA256SUMS, placeholder 복원)
 - [x] 배포: scripts/install.sh (바이너리 /usr/local/bin 설치, 전용
@@ -29,8 +38,8 @@
       크로스 빌드, ShellCheck, secret-scan(옛 명칭 0건 포함), Go/npm
       라이선스 검사, 설치·제거 접두사 스모크, 컨테이너 스택 스모크
 - [x] 문서: README·architecture·deployment·security·guide·api-contract·
-      legacy-analysis를 바이너리 설치 기준으로 현행화, docs/licenses.md 신설
-      (의존성 실제 목록은 통합 시 기입)
+      legacy-analysis를 바이너리 설치 기준으로 현행화, docs/licenses.md에
+      Go·npm 의존성 실제 목록 기입(검사 스크립트 출력과 일치 확인)
 
 ## 미검증 (정직하게)
 

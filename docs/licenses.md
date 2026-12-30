@@ -56,6 +56,12 @@ CI가 두 검사를 모두 실행하고, 하나라도 실패하면 빌드가 실
 | @xterm/xterm | 6.0.0 | MIT | 내장 웹 터미널 |
 | @xterm/addon-fit | 0.11.0 | MIT | 터미널 크기 조정 |
 | lucide-react | 1.97.0 | ISC | 아이콘 |
+| csstype | 3.2.4 | MIT | react 전이 의존성(타입) |
+| scheduler | 0.28.0 | MIT | react-dom 전이 의존성 |
+
+`@types/react`는 타입 전용 개발 의존성이라 배포 산출물에 들어가지
+않습니다. 검사 스크립트는 워크스페이스 자체 패키지와 이 항목까지
+포함해 9개를 검사합니다.
 
 ## 고지
 
