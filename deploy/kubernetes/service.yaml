@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sunset-linux-manager
+  namespace: sunset-linux-manager
+spec:
+  selector: { app: sunset-linux-manager }
+  ports:
+    - { name: http, port: 3300, targetPort: 3300 }

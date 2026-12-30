@@ -1,0 +1,51 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: secret scan
+        run: bash scripts/secret-scan.sh
+      - name: license check
+        run: node scripts/check-licenses.mjs
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: .
+          severity: warning
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build server image
+        run: docker build -f deploy/container/Containerfile.server -t sunset-linux-manager/server:ci .
+      - name: build agent image
+        run: docker build -f deploy/container/Containerfile.agent -t sunset-linux-manager/agent:ci .
+      - name: smoke test stack
+        run: |
+          AGENT_TOKEN=ci-agent-token ADMIN_PASSWORD='admin1234!' docker compose -f deploy/podman/compose.yaml up -d --build
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3300/api/health; then break; fi
+            sleep 3
+          done
+          curl -fsS http://127.0.0.1:3300/api/health
+          curl -fsS -c /tmp/cookies.txt -H 'content-type: application/json' \
+            -d '{"username":"admin","password":"admin1234!"}' http://127.0.0.1:3300/api/auth/login
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:3300/api/dashboard
+          docker compose -f deploy/podman/compose.yaml down -v

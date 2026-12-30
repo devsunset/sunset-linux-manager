@@ -1,0 +1,21 @@
+[Unit]
+Description=SUNSET Linux Manager console+API (non-privileged)
+After=network-online.target sunset-linux-manager-agent.service
+Wants=network-online.target
+
+[Container]
+Image=localhost/sunset-linux-manager/server:latest
+ContainerName=sunset-linux-manager-server
+PublishPort=3300:3300
+Volume=sunset-linux-manager-data.volume:/data
+Volume=/run/sunset-linux-manager:/run/slm
+EnvironmentFile=/etc/sunset-linux-manager/server.env
+DropCapability=ALL
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

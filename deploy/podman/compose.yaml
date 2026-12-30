@@ -1,0 +1,82 @@
+# SUNSET Linux Manager - Podman compose 스택 (데모 모드)
+#
+# 사용법 (저장소 루트에서):
+#   ./full-setup.sh            # 권장: 비밀값 생성부터 기동·헬스 체크까지 자동
+#   podman compose -f deploy/podman/compose.yaml up -d --build
+#
+# 콘솔+API는 비특권 계정으로만 돌고, 에이전트는 데모(mock) 모드로
+# 가상 리눅스 계정을 관리합니다. 실제 호스트 계정 관리는 에이전트를
+# 호스트 systemd 서비스로 설치하세요(docs/deployment.md).
+# 호스트 포트 기본 3300 (SUNSET CMS 3000/3001, GATEWAY 3200과 겹치지 않음).
+
+name: sunset-linux-manager
+
+services:
+  agent:
+    build:
+      context: ../..
+      dockerfile: deploy/container/Containerfile.agent
+    image: sunset-linux-manager/agent:latest
+    container_name: sunset-linux-manager-agent
+    restart: unless-stopped
+    environment:
+      AGENT_MODE: ${AGENT_MODE:-mock}
+      AGENT_TOKEN: ${AGENT_TOKEN:-change-me-agent-token}
+      AGENT_SOCKET: /run/slm/agent.sock
+      AGENT_STATE_FILE: /data/agent-state.json
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - slm-data:/data
+      - slm-run:/run/slm
+    networks:
+      - sunset-linux-manager
+
+  server:
+    build:
+      context: ../..
+      dockerfile: deploy/container/Containerfile.server
+    image: sunset-linux-manager/server:latest
+    container_name: sunset-linux-manager-server
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "3300"
+      DATA_DIR: /data
+      FILES_ROOT: /data/files
+      AGENT_SOCKET: /run/slm/agent.sock
+      AGENT_TOKEN: ${AGENT_TOKEN:-change-me-agent-token}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin1234!}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${CONSOLE_PORT:-3300}:3300"
+    volumes:
+      - slm-data:/data
+      - slm-run:/run/slm
+    depends_on:
+      - agent
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3300/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - sunset-linux-manager
+
+volumes:
+  slm-data:
+    name: sunset-linux-manager-data
+  slm-run:
+    name: sunset-linux-manager-run
+
+networks:
+  sunset-linux-manager:
+    name: sunset-linux-manager-net

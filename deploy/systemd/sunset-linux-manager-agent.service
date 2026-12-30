@@ -1,0 +1,30 @@
+[Unit]
+Description=SUNSET Linux Manager privileged agent (allowlist only)
+After=network.target
+Documentation=https://github.com/devsunset/sunset-linux-manager
+
+[Service]
+Type=simple
+# 에이전트만 root로 돕니다. 콘솔+API는 절대 root로 돌리지 마세요.
+User=root
+Group=sunset-manager
+EnvironmentFile=/etc/sunset-linux-manager/agent.env
+ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/agent/dist/index.js
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=sunset-linux-manager
+RuntimeDirectoryMode=0770
+StateDirectory=sunset-linux-manager
+UMask=0007
+# 하드닝: 계정 파일과 홈 디렉터리는 써야 하므로 그 범위만 엽니다.
+ProtectSystem=strict
+ReadWritePaths=/etc /home /var/lib/sunset-linux-manager /run/sunset-linux-manager
+ProtectHome=false
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=false
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

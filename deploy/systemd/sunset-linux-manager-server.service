@@ -1,0 +1,26 @@
+[Unit]
+Description=SUNSET Linux Manager console+API (non-privileged)
+After=network-online.target sunset-linux-manager-agent.service
+Wants=network-online.target sunset-linux-manager-agent.service
+
+[Service]
+Type=simple
+# 콘솔+API는 전용 비특권 계정으로만 돕니다. root로 바꾸지 마세요.
+User=sunset-manager
+Group=sunset-manager
+EnvironmentFile=/etc/sunset-linux-manager/server.env
+ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/server/dist/index.js
+Restart=on-failure
+RestartSec=3
+StateDirectory=sunset-linux-manager-server
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sunset-linux-manager-server
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

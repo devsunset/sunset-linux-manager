@@ -1,0 +1,54 @@
+# Kubernetes에서는 에이전트를 사이드카(데모 모드)로 붙입니다.
+# 실제 노드 계정 관리는 호스트 systemd 에이전트를 쓰세요(docs/deployment.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sunset-linux-manager
+  namespace: sunset-linux-manager
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sunset-linux-manager }
+  template:
+    metadata:
+      labels: { app: sunset-linux-manager }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: agent
+          image: sunset-linux-manager/agent:latest
+          env:
+            - { name: AGENT_MODE, value: mock }
+            - name: AGENT_TOKEN
+              valueFrom: { secretKeyRef: { name: slm-secrets, key: agent-token } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: run, mountPath: /run/slm }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+        - name: server
+          image: sunset-linux-manager/server:latest
+          ports: [{ containerPort: 3300 }]
+          env:
+            - name: AGENT_TOKEN
+              valueFrom: { secretKeyRef: { name: slm-secrets, key: agent-token } }
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: slm-secrets, key: admin-password } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: run, mountPath: /run/slm }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 3300 }
+            initialDelaySeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: slm-data }
+        - name: run
+          emptyDir: {}

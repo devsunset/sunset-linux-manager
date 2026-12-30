@@ -1,0 +1,31 @@
+# SUNSET Linux Manager 특권 에이전트
+# 컨테이너에서는 데모(mock) 모드로만 씁니다. 실제 호스트 계정 관리는
+# deploy/systemd/install-agent.sh 로 호스트 서비스로 설치하세요.
+FROM docker.io/library/node:24-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/agent/package.json apps/agent/
+COPY apps/console/package.json apps/console/
+COPY packages/shared/package.json packages/shared/
+RUN npm ci --no-audit --no-fund
+COPY packages/shared packages/shared
+COPY apps/agent apps/agent
+RUN npm run build -w @sunset-linux/shared \
+ && npm run build -w @sunset-linux/agent \
+ && npm prune --omit=dev --no-audit --no-fund || true
+
+FROM docker.io/library/node:24-alpine
+RUN apk add --no-cache bash coreutils tini \
+ && mkdir -p /data /run/slm /home/demo /home/operator1 /home/viewer1 \
+ && chown -R node:node /data /run/slm /home/demo /home/operator1 /home/viewer1
+WORKDIR /app
+ENV NODE_ENV=production AGENT_MODE=mock AGENT_SOCKET=/run/slm/agent.sock \
+    AGENT_STATE_FILE=/data/agent-state.json AGENT_TERMINAL_CWD=/home/demo
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=build --chown=node:node /app/packages/shared ./packages/shared
+COPY --from=build --chown=node:node /app/apps/agent ./apps/agent
+USER node
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["node", "apps/agent/dist/index.js"]

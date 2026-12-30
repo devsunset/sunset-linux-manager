@@ -1,0 +1,34 @@
+# SUNSET Linux Manager 콘솔+API (비특권 전용 계정으로만 실행)
+FROM docker.io/library/node:24-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/agent/package.json apps/agent/
+COPY apps/console/package.json apps/console/
+COPY packages/shared/package.json packages/shared/
+RUN npm ci --no-audit --no-fund
+COPY packages/shared packages/shared
+COPY apps/server apps/server
+COPY apps/console apps/console
+RUN npm run build -w @sunset-linux/shared \
+ && npm run build -w @sunset-linux/server \
+ && npm run build -w @sunset-linux/console \
+ && npm prune --omit=dev --no-audit --no-fund || true
+
+FROM docker.io/library/node:24-alpine
+RUN apk add --no-cache wget tini \
+ && mkdir -p /data/files /run/slm && chown -R node:node /data /run/slm
+WORKDIR /app
+ENV NODE_ENV=production SERVER_PORT=3300 DATA_DIR=/data FILES_ROOT=/data/files \
+    AGENT_SOCKET=/run/slm/agent.sock CONSOLE_DIST=/app/apps/console/dist
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=build --chown=node:node /app/packages/shared ./packages/shared
+COPY --from=build --chown=node:node /app/apps/server ./apps/server
+COPY --from=build --chown=node:node /app/apps/console/dist ./apps/console/dist
+USER node
+EXPOSE 3300
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+  CMD wget -q -O /dev/null http://127.0.0.1:3300/api/health || exit 1
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["node", "apps/server/dist/index.js"]
