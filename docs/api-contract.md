@@ -58,6 +58,31 @@
 - `GET /api/audit?q=&action=&page=&pageSize=` → `{total,items:[{id,at,actor,action,target,detail,ip}]}`
 - `GET /api/settings` / `PUT /api/settings` `{siteName,terminalEnabled,sessionHours}`
 
+## 헬스
+
+- `GET /api/health` → `{ok:true, agent:{mode,ok,pty}}`
+  (`agent.ok`가 false면 에이전트 연결 이상입니다. 스모크 테스트가 검사합니다)
+
+## 2차 고도화 API
+
+- `GET /api/auth/config` → `{demoMode}`
+- `GET /api/system/metrics` (dashboard.read) → CPU/메모리/디스크/네트워크/부하
+- 파일: `GET /api/files/search?q=&path=`, `POST /api/files/bulk`,
+  `POST /api/files/zip`, `POST /api/files/unzip`,
+  `GET /api/files/checksum?path=`, `GET /api/files/properties?path=`,
+  `POST /api/files/chmod`, 업로드 덮어쓰기는 `?overwrite=1`만 허용(기본 409),
+  다운로드 Range/ETag 지원, 폴더 다운로드는 zip 스트림
+- 휴지통: `GET /api/trash`, `POST /api/trash/:id/restore`,
+  `DELETE /api/trash/:id`, `POST /api/trash/empty` (`DELETE /api/files`는 휴지통 이동)
+- 서비스: `GET /api/services`, `POST /api/services/:unit/start|stop|restart`,
+  `GET /api/services/:unit/logs?lines=` (services.read/write)
+- 프로세스: `GET /api/processes`, `DELETE /api/processes/:pid`
+  (processes.read/write)
+- 감사: `GET /api/audit/export.csv` (audit.read, 필터 동일)
+- 세션: `GET /api/auth/sessions`, `DELETE /api/auth/sessions/others`
+- 2단계 인증: `POST /api/auth/totp/setup|enable|disable`,
+  로그인 시 필요하면 `401 {code:"TOTP_REQUIRED"}`, 로그인 본문 `totp` 허용
+
 ## 에이전트 내부 API (Unix 소켓, `x-agent-token` 헤더)
 
 - `GET /health` `{ok,mode,version}` / `GET /system`

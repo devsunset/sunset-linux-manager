@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { KeyRound, Lock, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { del, errMsg, get, patch, post, qs } from "../api";
+import { del, errText, get, patch, post, qs } from "../api";
 import { NAME_RE, SHELLS, type LinuxGroup, type LinuxUser } from "../types";
-import { Badge, Empty, Field, Modal, Pagination, Skeleton, Toggle, useApp, useDebounced } from "../ui";
+import {
+  Badge, Field, ListState, Modal, Pagination, Toggle, useApp, useDebounced, useFetch,
+} from "../ui";
 
 const PAGE_SIZE = 20;
 
@@ -14,38 +16,21 @@ type ModalState =
   | null;
 
 export default function Users() {
-  const { t, toast, can } = useApp();
+  const { t, can } = useApp();
   const canWrite = can("users.write");
   const [q, setQ] = useState("");
   const dq = useDebounced(q);
   const [page, setPage] = useState(1);
-  const [items, setItems] = useState<LinuxUser[]>([]);
-  const [total, setTotal] = useState(0);
-  const [groups, setGroups] = useState<LinuxGroup[]>([]);
-  const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<ModalState>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const r = await get<{ total: number; items: LinuxUser[] }>(
-        `/api/linux-users${qs({ q: dq, page, pageSize: PAGE_SIZE })}`,
-      );
-      setItems(r.items);
-      setTotal(r.total);
-    } catch (e) { toast(errMsg(e), false); }
-    finally { setLoading(false); }
-  }, [dq, page, toast]);
-
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [dq]);
-  useEffect(() => {
-    if (can("groups.read")) {
-      get<{ items: LinuxGroup[] }>("/api/linux-groups")
-        .then((r) => setGroups(r.items))
-        .catch(() => setGroups([]));
-    }
-  }, [can]);
+
+  const { data, loading, error, reload } = useFetch<{ total: number; items: LinuxUser[] }>(
+    (signal) => get(`/api/linux-users${qs({ q: dq, page, pageSize: PAGE_SIZE })}`, signal),
+    [dq, page],
+  );
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   return (
     <section>
@@ -57,7 +42,7 @@ export default function Users() {
               <Plus size={15} /> {t("newUser")}
             </button>
           )}
-          <button className="btn" onClick={() => void load()} disabled={loading}>
+          <button className="btn" onClick={reload} disabled={loading}>
             <RefreshCw size={15} className={loading ? "spin" : ""} /> {t("refresh")}
           </button>
         </div>
@@ -68,7 +53,10 @@ export default function Users() {
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("searchUsers")} aria-label={t("search")} />
         </div>
       </div>
-      {loading ? <Skeleton /> : items.length === 0 ? <Empty text={t("empty")} /> : (
+      <ListState
+        loading={loading} error={error} isEmpty={items.length === 0}
+        searching={dq.trim() !== ""} onRetry={reload}
+      >
         <div className="table-wrap card">
           <table className="table">
             <thead>
@@ -81,10 +69,10 @@ export default function Users() {
             <tbody>
               {items.map((u) => (
                 <tr key={u.username}>
-                  <td className="strong">{u.username}</td>
+                  <td className="strong"><span className="ellipsis" title={u.username}>{u.username}</span></td>
                   <td className="num">{u.uid}</td>
-                  <td className="mono break">{u.home}</td>
-                  <td className="mono">{u.shell}</td>
+                  <td className="mono"><span className="ellipsis" title={u.home}>{u.home}</span></td>
+                  <td className="mono nowrap">{u.shell}</td>
                   <td>
                     <span className="badge-row">
                       {u.groups.length === 0
@@ -113,55 +101,91 @@ export default function Users() {
             </tbody>
           </table>
         </div>
-      )}
+      </ListState>
       <Pagination page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} />
 
       {modal?.kind === "create" && (
-        <UserFormModal groups={groups} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+        <UserFormModal onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />
       )}
       {modal?.kind === "edit" && (
-        <UserFormModal groups={groups} user={modal.user} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+        <UserFormModal user={modal.user} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />
       )}
       {modal?.kind === "password" && (
         <PasswordModal user={modal.user} onClose={() => setModal(null)} />
       )}
       {modal?.kind === "delete" && (
-        <DeleteUserModal user={modal.user} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+        <DeleteUserModal user={modal.user} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />
       )}
     </section>
   );
 }
 
+/** Group chips with a search filter; groups are queried from the server so
+ *  large group counts stay usable. Selected groups always stay visible. */
 function GroupPicker({
-  groups, selected, onChange,
-}: { groups: LinuxGroup[]; selected: string[]; onChange: (g: string[]) => void }) {
-  const { t } = useApp();
-  if (groups.length === 0) return <p className="muted small">{t("noGroups")}</p>;
+  selected, onChange,
+}: { selected: string[]; onChange: (g: string[]) => void }) {
+  const { t, can } = useApp();
+  const [q, setQ] = useState("");
+  const dq = useDebounced(q, 250);
+
+  const { data, loading } = useFetch<LinuxGroup[]>(
+    async (signal) => {
+      const r = await get<{ items?: LinuxGroup[] } | LinuxGroup[]>(
+        `/api/linux-groups${qs({ q: dq, page: 1, pageSize: 100 })}`, signal,
+      );
+      return Array.isArray(r) ? r : (r.items ?? []);
+    },
+    [dq],
+    { enabled: can("groups.read") },
+  );
+
+  const names = useMemo(() => {
+    const fromServer = (data ?? []).map((g) => g.name);
+    return [...new Set([...selected, ...fromServer])];
+  }, [data, selected]);
+
+  if (!can("groups.read")) return <p className="muted small">{t("noGroups")}</p>;
   return (
-    <div className="chip-grid">
-      {groups.map((g) => {
-        const on = selected.includes(g.name);
-        return (
-          <button
-            type="button" key={g.name} aria-pressed={on}
-            className={`chip ${on ? "active" : ""}`}
-            onClick={() => onChange(on ? selected.filter((x) => x !== g.name) : [...selected, g.name])}
-          >
-            {g.name}
-          </button>
-        );
-      })}
+    <div>
+      <div className="search-box picker-search">
+        <Search size={15} />
+        <input
+          value={q} placeholder={t("searchGroupsToAdd")} aria-label={t("searchGroupsToAdd")}
+          onChange={(e) => setQ(e.target.value)}
+        />
+      </div>
+      {loading && names.length === 0 ? (
+        <p className="muted small">{t("loading")}</p>
+      ) : names.length === 0 ? (
+        <p className="muted small">{dq ? t("noSearchResults") : t("noGroups")}</p>
+      ) : (
+        <div className="chip-grid">
+          {names.map((name) => {
+            const on = selected.includes(name);
+            return (
+              <button
+                type="button" key={name} aria-pressed={on}
+                className={`chip ${on ? "active" : ""}`}
+                onClick={() => onChange(on ? selected.filter((x) => x !== name) : [...selected, name])}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
 function UserFormModal({
-  groups, user, onClose, onDone,
+  user, onClose, onDone,
 }: {
-  groups: LinuxGroup[]; user?: LinuxUser;
-  onClose: () => void; onDone: () => Promise<void>;
+  user?: LinuxUser;
+  onClose: () => void; onDone: () => void;
 }) {
-  const { t, toast } = useApp();
+  const { t, lang, toast } = useApp();
   const isEdit = Boolean(user);
   const [username, setUsername] = useState(user?.username ?? "");
   const [password, setPassword] = useState("");
@@ -192,8 +216,8 @@ function UserFormModal({
         });
         toast(t("userCreated"));
       }
-      await onDone();
-    } catch (e) { toast(errMsg(e), false); }
+      onDone();
+    } catch (e) { toast(errText(e, lang), false); }
     finally { setBusy(false); }
   };
 
@@ -204,11 +228,13 @@ function UserFormModal({
           <>
             <Field label={t("username")} error={errors.username} hint={t("invalidUsername")}>
               <input className="input" value={username} autoFocus autoComplete="off"
-                onChange={(e) => setUsername(e.target.value)} />
+                aria-invalid={Boolean(errors.username)}
+                onChange={(e) => { setUsername(e.target.value); setErrors((p) => ({ ...p, username: "" })); }} />
             </Field>
             <Field label={t("userPassword")} error={errors.password}>
               <input className="input" type="password" value={password} autoComplete="new-password"
-                onChange={(e) => setPassword(e.target.value)} />
+                aria-invalid={Boolean(errors.password)}
+                onChange={(e) => { setPassword(e.target.value); setErrors((p) => ({ ...p, password: "" })); }} />
             </Field>
           </>
         )}
@@ -219,7 +245,7 @@ function UserFormModal({
           </select>
         </Field>
         <Field label={t("groups")}>
-          <GroupPicker groups={groups} selected={selected} onChange={setSelected} />
+          <GroupPicker selected={selected} onChange={setSelected} />
         </Field>
         {isEdit && (
           <div className="toggle-row">
@@ -242,7 +268,7 @@ function UserFormModal({
 }
 
 function PasswordModal({ user, onClose }: { user: LinuxUser; onClose: () => void }) {
-  const { t, toast } = useApp();
+  const { t, lang, toast } = useApp();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -254,7 +280,7 @@ function PasswordModal({ user, onClose }: { user: LinuxUser; onClose: () => void
       await post(`/api/linux-users/${encodeURIComponent(user.username)}/password`, { password });
       toast(t("passwordReset"));
       onClose();
-    } catch (e) { toast(errMsg(e), false); }
+    } catch (e) { toast(errText(e, lang), false); }
     finally { setBusy(false); }
   };
 
@@ -263,6 +289,7 @@ function PasswordModal({ user, onClose }: { user: LinuxUser; onClose: () => void
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Field label={t("newPassword")} error={error}>
           <input className="input" type="password" value={password} autoFocus autoComplete="new-password"
+            aria-invalid={Boolean(error)}
             onChange={(e) => { setPassword(e.target.value); setError(""); }} />
         </Field>
         <div className="modal-actions">
@@ -276,8 +303,8 @@ function PasswordModal({ user, onClose }: { user: LinuxUser; onClose: () => void
 
 function DeleteUserModal({
   user, onClose, onDone,
-}: { user: LinuxUser; onClose: () => void; onDone: () => Promise<void> }) {
-  const { t, toast } = useApp();
+}: { user: LinuxUser; onClose: () => void; onDone: () => void }) {
+  const { t, lang, toast } = useApp();
   const [removeHome, setRemoveHome] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -286,8 +313,8 @@ function DeleteUserModal({
     try {
       await del(`/api/linux-users/${encodeURIComponent(user.username)}${qs({ removeHome: removeHome ? "true" : "false" })}`);
       toast(t("deleted"));
-      await onDone();
-    } catch (e) { toast(errMsg(e), false); }
+      onDone();
+    } catch (e) { toast(errText(e, lang), false); }
     finally { setBusy(false); }
   };
 
@@ -298,7 +325,7 @@ function DeleteUserModal({
         <Toggle checked={removeHome} onChange={setRemoveHome} label={t("removeHome")} />
       </div>
       <div className="modal-actions">
-        <button className="btn" onClick={onClose}>{t("cancel")}</button>
+        <button className="btn" autoFocus onClick={onClose}>{t("cancel")}</button>
         <button className="btn danger" disabled={busy} onClick={() => void submit()}>{t("delete")}</button>
       </div>
     </Modal>

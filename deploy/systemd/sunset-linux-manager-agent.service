@@ -8,6 +8,7 @@ Type=simple
 # 에이전트만 root로 돕니다. 콘솔+API는 절대 root로 돌리지 마세요.
 User=root
 Group=sunset-manager
+# agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
 EnvironmentFile=/etc/sunset-linux-manager/agent.env
 ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/agent/dist/index.js
 Restart=on-failure
@@ -15,16 +16,29 @@ RestartSec=3
 RuntimeDirectory=sunset-linux-manager
 RuntimeDirectoryMode=0770
 StateDirectory=sunset-linux-manager
+StateDirectoryMode=0750
 UMask=0007
 # 하드닝: 계정 파일과 홈 디렉터리는 써야 하므로 그 범위만 엽니다.
+# /etc 전체를 여는 이유: useradd/usermod/chpasswd가 임시 파일을 만들고
+# rename으로 교체하므로, 파일 단위 bind mount만으로는 동작하지 않습니다.
+# 대신 에이전트와 무관한 민감 경로는 InaccessiblePaths로 다시 닫습니다.
 ProtectSystem=strict
 ReadWritePaths=/etc /home /var/lib/sunset-linux-manager /run/sunset-linux-manager
+InaccessiblePaths=/etc/ssh /etc/sudoers /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /etc/systemd/system
 ProtectHome=false
 PrivateTmp=true
+ProtectHostname=true
+ProtectClock=true
 ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+RestrictRealtime=true
 RestrictSUIDSGID=false
 LockPersonality=true
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=256
 
 [Install]
 WantedBy=multi-user.target

@@ -1,15 +1,25 @@
-# SUNSET Linux Manager - Podman compose 스택 (데모 모드)
+# SUNSET Linux Manager - Podman compose 스택
 #
 # 사용법 (저장소 루트에서):
 #   ./full-setup.sh            # 권장: 비밀값 생성부터 기동·헬스 체크까지 자동
+#   ./full-setup.sh --demo     # 데모 계정을 명시적으로 켜는 경우에만
 #   podman compose -f deploy/podman/compose.yaml up -d --build
+#     (직접 실행 시 AGENT_TOKEN/ADMIN_PASSWORD를 반드시 주입해야 합니다.
+#      기본 비밀번호·기본 토큰은 없습니다. 없으면 기동이 거부됩니다.)
 #
-# 콘솔+API는 비특권 계정으로만 돌고, 에이전트는 데모(mock) 모드로
-# 가상 리눅스 계정을 관리합니다. 실제 호스트 계정 관리는 에이전트를
-# 호스트 systemd 서비스로 설치하세요(docs/deployment.md).
+# 보안 전제:
+# - SEED_DEMO 기본값은 꺼짐(0)입니다. 데모 계정(operator/viewer)은
+#   SEED_DEMO=1 로 명시적으로 켠 경우에만 생기며, 그때는 반드시
+#   loopback(127.0.0.1) 바인딩으로만 여세요(full-setup --demo가 강제합니다).
+# - 포트 바인딩 기본값은 127.0.0.1입니다. 외부 공개는 BIND_HOST를
+#   명시적으로 바꾸고 앞단에 TLS 리버스 프록시를 두는 구성에서만 하세요.
+# - agent와 server는 데이터 볼륨을 공유하지 않습니다. 공유하는 것은
+#   Unix 소켓 디렉터리(slm-run)뿐이라, 에이전트가 서버 DB에 접근할 수 없습니다.
+# - 컨테이너 에이전트는 데모(mock) 모드입니다. 실제 호스트 계정 관리는
+#   에이전트를 호스트 systemd 서비스로 설치하세요(docs/deployment.md).
 # 호스트 포트 기본 3300 (SUNSET CMS 3000/3001, GATEWAY 3200과 겹치지 않음).
 
-name: sunset-linux-manager
+name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}
 
 services:
   agent:
@@ -17,20 +27,34 @@ services:
       context: ../..
       dockerfile: deploy/container/Containerfile.agent
     image: sunset-linux-manager/agent:latest
-    container_name: sunset-linux-manager-agent
     restart: unless-stopped
     environment:
       AGENT_MODE: ${AGENT_MODE:-mock}
-      AGENT_TOKEN: ${AGENT_TOKEN:-change-me-agent-token}
+      # 기본값 없음: 미설정 시 compose가 오류로 중단합니다.
+      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN is required (run ./full-setup.sh or set a random token)}
       AGENT_SOCKET: /run/slm/agent.sock
       AGENT_STATE_FILE: /data/agent-state.json
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      # 데모 터미널 홈은 휘발성으로 둡니다(컨테이너 재생성 시 초기화).
+      - /home:rw,uid=1000,gid=1000,mode=0755
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 256
     volumes:
-      - slm-data:/data
+      - slm-agent-data:/data
       - slm-run:/run/slm
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/slm/agent.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     networks:
       - sunset-linux-manager
 
@@ -39,29 +63,39 @@ services:
       context: ../..
       dockerfile: deploy/container/Containerfile.server
     image: sunset-linux-manager/server:latest
-    container_name: sunset-linux-manager-server
     restart: unless-stopped
     environment:
+      SERVER_HOST: "0.0.0.0"
       SERVER_PORT: "3300"
       DATA_DIR: /data
       FILES_ROOT: /data/files
       AGENT_SOCKET: /run/slm/agent.sock
-      AGENT_TOKEN: ${AGENT_TOKEN:-change-me-agent-token}
+      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN is required (run ./full-setup.sh or set a random token)}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin1234!}
-      SEED_DEMO: ${SEED_DEMO:-true}
+      # 기본 비밀번호 없음: full-setup이 무작위 생성해 한 번만 안내합니다.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required (run ./full-setup.sh or set a strong password)}
+      # 데모 계정은 명시적 opt-in(SEED_DEMO=1)에서만 생성됩니다.
+      SEED_DEMO: ${SEED_DEMO:-0}
       SESSION_HOURS: ${SESSION_HOURS:-12}
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "2.0"
+    pids_limit: 512
     ports:
-      - "${CONSOLE_PORT:-3300}:3300"
+      # 기본 loopback 전용. 외부 공개 시 BIND_HOST=0.0.0.0 + TLS 프록시 필수.
+      - "${BIND_HOST:-127.0.0.1}:${CONSOLE_PORT:-3300}:3300"
     volumes:
-      - slm-data:/data
+      - slm-server-data:/data
       - slm-run:/run/slm
     depends_on:
-      - agent
+      agent:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3300/api/health"]
       interval: 15s
@@ -72,11 +106,16 @@ services:
       - sunset-linux-manager
 
 volumes:
-  slm-data:
-    name: sunset-linux-manager-data
+  # 프로젝트명 접두사로 체크아웃마다 분리됩니다(full-setup이 고유화).
+  # 구버전 공유 볼륨(sunset-linux-manager-data)은 자동 이전되지 않습니다.
+  # 이전 방법은 docs/deployment.md의 "볼륨 분리 이전"을 참고하세요.
+  slm-server-data:
+    name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}-server-data
+  slm-agent-data:
+    name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}-agent-data
   slm-run:
-    name: sunset-linux-manager-run
+    name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}-run
 
 networks:
   sunset-linux-manager:
-    name: sunset-linux-manager-net
+    name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}-net

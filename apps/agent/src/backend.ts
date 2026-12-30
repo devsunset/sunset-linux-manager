@@ -1,4 +1,4 @@
-import type { LinuxGroup, LinuxUser } from "@sunset-linux/shared";
+import type { LinuxGroup, LinuxUser, ProcessInfo, ServiceInfo } from "@sunset-linux/shared";
 
 export interface CreateUserInput {
   username: string;
@@ -19,7 +19,12 @@ export interface TerminalUserInfo {
   home: string;
   uid?: number;
   gid?: number;
+  /** 보조 그룹 gid 목록. 터미널 자식의 그룹을 정확히 이 목록으로 설정한다. */
+  groupIds?: number[];
+  locked?: boolean;
 }
+
+export type ServiceAction = "start" | "stop" | "restart";
 
 /**
  * 에이전트 백엔드(mock/host) 공통 인터페이스.
@@ -38,4 +43,9 @@ export interface AgentBackend {
   addMember(group: string, username: string): Promise<LinuxGroup>;
   removeMember(group: string, username: string): Promise<LinuxGroup>;
   terminalUser(username: string): Promise<TerminalUserInfo | null>;
+  listServices(): Promise<ServiceInfo[]>;
+  serviceAction(unit: string, action: ServiceAction): Promise<ServiceInfo>;
+  serviceLogs(unit: string, lines: number): Promise<string[]>;
+  listProcesses(): Promise<ProcessInfo[]>;
+  killProcess(pid: number): Promise<void>;
 }

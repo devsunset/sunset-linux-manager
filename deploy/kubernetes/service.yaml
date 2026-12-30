@@ -4,6 +4,8 @@ metadata:
   name: sunset-linux-manager
   namespace: sunset-linux-manager
 spec:
+  # ClusterIP 전용입니다. 외부 공개는 TLS를 종료하는 Ingress를 앞단에 두세요.
+  type: ClusterIP
   selector: { app: sunset-linux-manager }
   ports:
     - { name: http, port: 3300, targetPort: 3300 }

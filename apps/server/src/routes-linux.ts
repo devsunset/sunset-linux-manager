@@ -2,8 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   ALLOWED_SHELLS,
+  isReservedName,
   LINUX_NAME_PATTERN,
   validateLinuxName,
+  validatePassword,
   type LinuxGroup,
   type LinuxUser,
 } from "@sunset-linux/shared";
@@ -13,9 +15,16 @@ import { badRequest } from "./errors.js";
 
 const nameRef = z.string().regex(LINUX_NAME_PATTERN, "이름 형식이 올바르지 않습니다.");
 
+const linuxPasswordField = z
+  .string()
+  .max(256)
+  .refine((value) => validatePassword(value) === null, {
+    message: "비밀번호 정책에 맞지 않습니다(8자 이상, 제어문자 불가, UTF-8 72바이트 이하).",
+  });
+
 const createUserSchema = z.object({
   username: z.string(),
-  password: z.string().min(8, "비밀번호는 8자 이상이어야 합니다.").max(256).optional(),
+  password: linuxPasswordField.optional(),
   shell: z.enum(ALLOWED_SHELLS).default("/bin/bash"),
   groups: z.array(nameRef).max(64).default([]),
 });
@@ -25,7 +34,7 @@ const patchUserSchema = z.object({
   locked: z.boolean().optional(),
 });
 const passwordSchema = z.object({
-  password: z.string().min(8, "비밀번호는 8자 이상이어야 합니다.").max(256),
+  password: linuxPasswordField,
 });
 const createGroupSchema = z.object({ name: z.string() });
 const memberSchema = z.object({ username: nameRef });
@@ -37,6 +46,12 @@ function assertCreatableName(name: string): void {
 
 function assertNameRef(name: string): void {
   if (!LINUX_NAME_PATTERN.test(name)) throw badRequest("이름 형식이 올바르지 않습니다.");
+}
+
+/** 기존 사용자 대상 작업은 시스템/예약 계정(root 등)을 건드릴 수 없다. */
+function assertManageableUserRef(name: string): void {
+  assertNameRef(name);
+  if (isReservedName(name)) throw badRequest("시스템 계정은 관리 대상이 아닙니다.");
 }
 
 export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -68,7 +83,7 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
     { preHandler: requirePerm(ctx, "users.write") },
     async (req) => {
       const { name } = req.params as { name: string };
-      assertNameRef(name);
+      assertManageableUserRef(name);
       const body = parseBody(patchUserSchema, req.body);
       const result = await ctx.agent.call<{ user: LinuxUser }>(
         "PATCH",
@@ -85,7 +100,7 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
     { preHandler: requirePerm(ctx, "users.write") },
     async (req) => {
       const { name } = req.params as { name: string };
-      assertNameRef(name);
+      assertManageableUserRef(name);
       const removeHome =
         String((req.query as Record<string, unknown>).removeHome ?? "") === "true";
       const result = await ctx.agent.call(
@@ -102,7 +117,7 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
     { preHandler: requirePerm(ctx, "users.write") },
     async (req) => {
       const { name } = req.params as { name: string };
-      assertNameRef(name);
+      assertManageableUserRef(name);
       const body = parseBody(passwordSchema, req.body);
       const result = await ctx.agent.call(
         "POST",
@@ -148,6 +163,7 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
       const { name } = req.params as { name: string };
       assertNameRef(name);
       const body = parseBody(memberSchema, req.body);
+      assertManageableUserRef(body.username);
       const result = await ctx.agent.call<{ group: LinuxGroup }>(
         "POST",
         `/groups/${encodeURIComponent(name)}/members`,
@@ -164,7 +180,7 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
     async (req) => {
       const { name, username } = req.params as { name: string; username: string };
       assertNameRef(name);
-      assertNameRef(username);
+      assertManageableUserRef(username);
       const result = await ctx.agent.call<{ group: LinuxGroup }>(
         "DELETE",
         `/groups/${encodeURIComponent(name)}/members/${encodeURIComponent(username)}`,

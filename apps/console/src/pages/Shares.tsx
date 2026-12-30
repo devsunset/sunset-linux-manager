@@ -1,22 +1,45 @@
-import { useCallback, useEffect, useState } from "react";
-import { Copy, Lock, LockOpen, RefreshCw, Trash2 } from "lucide-react";
-import { del, errMsg, fmtDate, get } from "../api";
+import { useMemo, useState } from "react";
+import { Copy, Lock, LockOpen, RefreshCw, Search, Trash2 } from "lucide-react";
+import { del, errText, fmtDate, get } from "../api";
 import type { ShareItem } from "../types";
-import { Badge, Empty, Skeleton, copyText, useApp } from "../ui";
+import { Badge, ListState, Pagination, copyText, useApp, useDebounced, useFetch } from "../ui";
+
+const PAGE_SIZE = 20;
+type SortKey = "createdDesc" | "createdAsc" | "expiresAsc" | "downloadsDesc" | "pathAsc";
 
 export default function Shares() {
   const { t, lang, toast, confirm, can } = useApp();
-  const [items, setItems] = useState<ShareItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [q, setQ] = useState("");
+  const dq = useDebounced(q);
+  const [sort, setSort] = useState<SortKey>("createdDesc");
+  const [page, setPage] = useState(1);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setItems((await get<{ items: ShareItem[] }>("/api/shares")).items); }
-    catch (e) { toast(errMsg(e), false); }
-    finally { setLoading(false); }
-  }, [toast]);
+  const { data, loading, error, reload } = useFetch<ShareItem[]>(
+    async (signal) => {
+      const r = await get<{ items?: ShareItem[] } | ShareItem[]>("/api/shares", signal);
+      return Array.isArray(r) ? r : (r.items ?? []);
+    },
+    [],
+  );
 
-  useEffect(() => { void load(); }, [load]);
+  const filtered = useMemo(() => {
+    const needle = dq.trim().toLowerCase();
+    const all = (data ?? []).filter((s) => !needle || s.path.toLowerCase().includes(needle));
+    const time = (v: string | null) => (v ? new Date(v).getTime() : Number.POSITIVE_INFINITY);
+    return [...all].sort((a, b) => {
+      switch (sort) {
+        case "createdAsc": return time(a.createdAt) - time(b.createdAt);
+        case "expiresAsc": return time(a.expiresAt) - time(b.expiresAt);
+        case "downloadsDesc": return b.downloads - a.downloads;
+        case "pathAsc": return a.path.localeCompare(b.path);
+        default: return time(b.createdAt) - time(a.createdAt);
+      }
+    });
+  }, [data, dq, sort]);
+
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pages);
+  const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const absUrl = (url: string) => (url.startsWith("http") ? url : `${window.location.origin}${url.startsWith("/") ? "" : "/"}${url}`);
 
@@ -25,19 +48,59 @@ export default function Shares() {
     try {
       await del(`/api/shares/${encodeURIComponent(String(s.id))}`);
       toast(t("deleted"));
-      await load();
-    } catch (e) { toast(errMsg(e), false); }
+      reload();
+    } catch (e) { toast(errText(e, lang), false); }
+  };
+
+  const expiryCell = (s: ShareItem) => {
+    if (!s.expiresAt) return <>{t("neverExpires")}</>;
+    const ms = new Date(s.expiresAt).getTime() - Date.now();
+    const days = Math.ceil(ms / 86_400_000);
+    return (
+      <>
+        <span className="nowrap">{fmtDate(s.expiresAt, lang)}</span>{" "}
+        {ms < 0
+          ? <Badge tone="err">{t("expired")}</Badge>
+          : days <= 1
+            ? <Badge tone="err">{t("expiringSoon")} · {t("expiresToday")}</Badge>
+            : days <= 7
+              ? <Badge tone="warn">{t("expiringSoon")} · {t("expiresInDays", { n: days })}</Badge>
+              : <span className="muted small">{t("expiresInDays", { n: days })}</span>}
+      </>
+    );
   };
 
   return (
     <section>
       <div className="page-head">
         <h1>{t("sharesTitle")}</h1>
-        <button className="btn" onClick={() => void load()} disabled={loading}>
+        <button className="btn" onClick={reload} disabled={loading}>
           <RefreshCw size={15} className={loading ? "spin" : ""} /> {t("refresh")}
         </button>
       </div>
-      {loading ? <Skeleton /> : items.length === 0 ? <Empty text={t("noShares")} /> : (
+      <div className="toolbar card">
+        <div className="search-box grow">
+          <Search size={16} />
+          <input
+            value={q} placeholder={t("searchShares")} aria-label={t("search")}
+            onChange={(e) => { setQ(e.target.value); setPage(1); }}
+          />
+        </div>
+        <select
+          className="input select-auto" value={sort} aria-label={t("sortBy")}
+          onChange={(e) => { setSort(e.target.value as SortKey); setPage(1); }}
+        >
+          <option value="createdDesc">{t("sortCreatedDesc")}</option>
+          <option value="createdAsc">{t("sortCreatedAsc")}</option>
+          <option value="expiresAsc">{t("sortExpiresAsc")}</option>
+          <option value="downloadsDesc">{t("sortDownloadsDesc")}</option>
+          <option value="pathAsc">{t("sortPathAsc")}</option>
+        </select>
+      </div>
+      <ListState
+        loading={loading} error={error} isEmpty={filtered.length === 0}
+        searching={dq.trim() !== ""} emptyText={t("noShares")} onRetry={reload}
+      >
         <div className="table-wrap card">
           <table className="table">
             <thead>
@@ -47,40 +110,35 @@ export default function Shares() {
               </tr>
             </thead>
             <tbody>
-              {items.map((s) => {
-                const expired = s.expiresAt ? new Date(s.expiresAt).getTime() < Date.now() : false;
-                return (
-                  <tr key={s.id}>
-                    <td className="mono break">{s.path}</td>
-                    <td className="nowrap">
-                      {s.expiresAt ? fmtDate(s.expiresAt, lang) : t("neverExpires")}
-                      {expired && <> <Badge tone="err">{t("expired")}</Badge></>}
-                    </td>
-                    <td>{s.hasPassword
-                      ? <Badge tone="warn"><Lock size={12} /> {t("hasPassword")}</Badge>
-                      : <Badge><LockOpen size={12} /> {t("noPassword")}</Badge>}</td>
-                    <td className="num">{s.downloads.toLocaleString()}</td>
-                    <td className="nowrap">{fmtDate(s.createdAt, lang)}</td>
-                    <td className="actions-col">
-                      <button className="btn sm" onClick={async () => {
-                        const ok = await copyText(absUrl(s.url));
-                        toast(ok ? t("copied") : t("copyFailed"), ok);
-                      }}>
-                        <Copy size={14} /> {t("copyUrl")}
+              {pageItems.map((s) => (
+                <tr key={s.id}>
+                  <td className="mono"><span className="ellipsis" title={s.path}>{s.path}</span></td>
+                  <td>{expiryCell(s)}</td>
+                  <td>{s.hasPassword
+                    ? <Badge tone="warn"><Lock size={12} /> {t("hasPassword")}</Badge>
+                    : <Badge><LockOpen size={12} /> {t("noPassword")}</Badge>}</td>
+                  <td className="num">{s.downloads.toLocaleString()}</td>
+                  <td className="nowrap">{fmtDate(s.createdAt, lang)}</td>
+                  <td className="actions-col">
+                    <button className="btn sm" onClick={async () => {
+                      const ok = await copyText(absUrl(s.url));
+                      toast(ok ? t("copied") : t("copyFailed"), ok);
+                    }}>
+                      <Copy size={14} /> {t("copyUrl")}
+                    </button>
+                    {can("files.share") && (
+                      <button className="btn sm danger-ghost" onClick={() => void remove(s)}>
+                        <Trash2 size={14} /> {t("delete")}
                       </button>
-                      {can("files.share") && (
-                        <button className="btn sm danger-ghost" onClick={() => void remove(s)}>
-                          <Trash2 size={14} /> {t("delete")}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
-      )}
+      </ListState>
+      <Pagination page={safePage} total={filtered.length} pageSize={PAGE_SIZE} onPage={setPage} />
     </section>
   );
 }

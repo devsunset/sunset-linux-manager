@@ -8,19 +8,35 @@ Type=simple
 # 콘솔+API는 전용 비특권 계정으로만 돕니다. root로 바꾸지 마세요.
 User=sunset-manager
 Group=sunset-manager
+# server.env는 root:sunset-manager 0640입니다(SEED_DEMO=0, 무작위 비밀값).
 EnvironmentFile=/etc/sunset-linux-manager/server.env
 ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/server/dist/index.js
 Restart=on-failure
 RestartSec=3
 StateDirectory=sunset-linux-manager-server
+StateDirectoryMode=0750
 UMask=0027
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/sunset-linux-manager-server
+ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectHostname=true
+ProtectClock=true
 ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
 LockPersonality=true
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=512
 
 [Install]
 WantedBy=multi-user.target

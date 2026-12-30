@@ -1,10 +1,22 @@
+# server/agent 볼륨 분리: 에이전트가 서버 DB 볼륨에 접근할 수 없습니다.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: slm-data
+  name: slm-server-data
   namespace: sunset-linux-manager
 spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
       storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: slm-agent-data
+  namespace: sunset-linux-manager
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

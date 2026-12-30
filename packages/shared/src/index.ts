@@ -19,6 +19,10 @@ export const PERMISSIONS = [
   "audit.read",
   "settings.write",
   "accounts.write",
+  "services.read",
+  "services.write",
+  "processes.read",
+  "processes.write",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -33,6 +37,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "users.read",
     "groups.read",
     "terminal.use",
+    "services.read",
+    "processes.read",
   ],
   viewer: ["dashboard.read", "files.read", "users.read", "groups.read"],
 };
@@ -165,6 +171,7 @@ export interface ConsoleUser {
   role: Role;
   linuxUsername: string | null;
   permissions: Permission[];
+  totpEnabled: boolean;
 }
 
 export interface ApiErrorBody {
@@ -191,7 +198,7 @@ export type TerminalClientMessage =
 
 export type TerminalServerMessage =
   | { type: "ready"; username: string; cwd: string }
-  | { type: "output"; data: string }
+  | { type: "output"; data: string; droppedBytes?: number }
   | { type: "exit"; code: number | null }
   | { type: "error"; message: string }
   | { type: "pong" };
@@ -217,4 +224,199 @@ export function clampTerminalSize(
     cols: clamp(cols, TERMINAL_DEFAULT_COLS, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS),
     rows: clamp(rows, TERMINAL_DEFAULT_ROWS, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS),
   };
+}
+
+/**
+ * 감사 액션명 단일 출처. 서버는 이 목록에 있는 액션만 기록하고,
+ * 콘솔 필터/라벨도 이 목록을 그대로 쓴다.
+ */
+export const AUDIT_ACTIONS = [
+  "auth.login",
+  "auth.login_failed",
+  "auth.logout",
+  "auth.password_change",
+  "auth.totp_setup",
+  "auth.totp_enable",
+  "auth.totp_disable",
+  "auth.sessions_revoke",
+  "accounts.create",
+  "accounts.update",
+  "accounts.delete",
+  "files.write",
+  "files.mkdir",
+  "files.rename",
+  "files.move",
+  "files.copy",
+  "files.delete",
+  "files.upload",
+  "files.bulk_delete",
+  "files.bulk_move",
+  "files.bulk_copy",
+  "files.zip",
+  "files.unzip",
+  "files.chmod",
+  "trash.restore",
+  "trash.delete",
+  "trash.empty",
+  "shares.create",
+  "shares.delete",
+  "shares.download",
+  "linux_users.create",
+  "linux_users.update",
+  "linux_users.delete",
+  "linux_users.password",
+  "linux_groups.create",
+  "linux_groups.delete",
+  "linux_groups.member_add",
+  "linux_groups.member_remove",
+  "terminal.open",
+  "terminal.close",
+  "settings.update",
+  "services.start",
+  "services.stop",
+  "services.restart",
+  "processes.kill",
+  "audit.export",
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export function isAuditAction(value: unknown): value is AuditAction {
+  return typeof value === "string" && (AUDIT_ACTIONS as readonly string[]).includes(value);
+}
+
+/** 제어문자(C0 + DEL) 포함 여부. 개행 주입(chpasswd 두 줄 입력 등) 차단의 기본 검사다. */
+export function hasControlChars(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** 감사/표시용 문자열에서 제어문자를 공백으로 바꾼다(로그 위조 방지). */
+export function stripControlChars(value: string): string {
+  return [...value]
+    .map((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code <= 0x1f || code === 0x7f ? " " : ch;
+    })
+    .join("");
+}
+
+/** bcrypt는 72바이트까지만 반영하므로 그 이상은 조용히 잘리지 않게 거부한다. */
+export const BCRYPT_MAX_PASSWORD_BYTES = 72;
+
+export function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * 비밀번호 정책. 통과하면 null, 실패하면 사유를 돌려준다.
+ * 서버·에이전트·공유 비밀번호가 모두 같은 검사를 쓴다.
+ * - 제어문자(개행/CR/NUL 등) 거부: chpasswd stdin 두 줄 주입으로 root 비밀번호를
+ *   바꾸는 공격을 원천 차단한다.
+ * - UTF-8 72바이트 초과 거부(bcrypt 절단으로 인한 동등 비밀번호 방지).
+ */
+export function validatePassword(
+  password: unknown,
+  options: { minLength?: number } = {},
+): string | null {
+  const minLength = options.minLength ?? 8;
+  if (typeof password !== "string" || password.length < minLength) {
+    return `비밀번호는 ${minLength}자 이상이어야 합니다.`;
+  }
+  if (hasControlChars(password)) {
+    return "비밀번호에 개행 등 제어문자를 사용할 수 없습니다.";
+  }
+  if (utf8ByteLength(password) > BCRYPT_MAX_PASSWORD_BYTES) {
+    return `비밀번호는 UTF-8 기준 ${BCRYPT_MAX_PASSWORD_BYTES}바이트 이하여야 합니다.`;
+  }
+  return null;
+}
+
+/**
+ * systemd 유닛 이름 엄격 검증. 슬래시/공백/선행 대시(옵션 주입)/제어문자를 막고
+ * 템플릿 유닛(foo@bar.service)만 추가로 허용한다.
+ */
+export const SERVICE_UNIT_PATTERN =
+  /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,100}(?:@[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})?(?:\.(?:service|socket|timer|target|mount|path))?$/;
+
+export function validateServiceUnit(unit: unknown): string | null {
+  if (typeof unit !== "string" || unit.length === 0 || unit.length > 180) {
+    return "서비스 이름이 올바르지 않습니다.";
+  }
+  if (hasControlChars(unit) || unit.includes("/") || unit.includes("..")) {
+    return "서비스 이름이 올바르지 않습니다.";
+  }
+  if (!SERVICE_UNIT_PATTERN.test(unit)) return "서비스 이름이 올바르지 않습니다.";
+  return null;
+}
+
+export function isValidServiceUnit(unit: unknown): unit is string {
+  return validateServiceUnit(unit) === null;
+}
+
+/** 서비스 목록 항목 (GET /api/services) */
+export interface ServiceInfo {
+  unit: string;
+  description: string;
+  activeState: string;
+  subState: string;
+  enabled: boolean | null;
+}
+
+/** 프로세스 목록 항목 (GET /api/processes) */
+export interface ProcessInfo {
+  pid: number;
+  user: string;
+  cpuPercent: number;
+  memoryBytes: number;
+  command: string;
+}
+
+/** 파일 목록/검색 항목. mode는 8진 문자열(예: "0644"), owner는 소유자 이름 또는 uid 문자열. */
+export interface FileEntryInfo {
+  name: string;
+  path: string;
+  type: "dir" | "file";
+  size: number;
+  mtime: string;
+  ext: string;
+  mode: string;
+  owner: string;
+  isSymlink?: boolean;
+}
+
+/** 휴지통 항목 (GET /api/trash) */
+export interface TrashItemInfo {
+  id: string;
+  name: string;
+  originalPath: string;
+  deletedAt: string;
+  owner: string;
+  size: number;
+  type: "dir" | "file" | "link";
+}
+
+/** 시스템 지표 (GET /api/system/metrics) */
+export interface SystemMetrics {
+  cpuPercent: number;
+  cpuCount: number;
+  loadavg: [number, number, number];
+  memory: { total: number; free: number; used: number; usedPercent: number };
+  disk: { total: number; free: number; used: number; usedPercent: number };
+  network: {
+    rxBytes: number;
+    txBytes: number;
+    rxBytesPerSec: number | null;
+    txBytesPerSec: number | null;
+  } | null;
+  uptimeSec: number;
+  hostname: string;
+  at: string;
 }

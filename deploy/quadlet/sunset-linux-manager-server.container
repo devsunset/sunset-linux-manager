@@ -6,12 +6,29 @@ Wants=network-online.target
 [Container]
 Image=localhost/sunset-linux-manager/server:latest
 ContainerName=sunset-linux-manager-server
-PublishPort=3300:3300
-Volume=sunset-linux-manager-data.volume:/data
+# 기본 loopback 전용입니다. 외부 공개 시 TLS 리버스 프록시를 앞단에 두고
+# 그 프록시만 이 포트에 닿게 하세요. 0.0.0.0으로 직접 열지 마세요.
+PublishPort=127.0.0.1:3300:3300
+Volume=sunset-linux-manager-server-data.volume:/data
 Volume=/run/sunset-linux-manager:/run/slm
+# server.env에는 SEED_DEMO=0, 무작위 ADMIN_PASSWORD/AGENT_TOKEN이 있어야 합니다
+# (install-agent.sh가 생성합니다. 기본 비밀번호는 없습니다).
 EnvironmentFile=/etc/sunset-linux-manager/server.env
+# 컨테이너 안에서는 전체 인터페이스로 열고, 호스트 쪽 PublishPort를
+# loopback으로 제한해 외부 노출을 막습니다(server.env의 127.0.0.1은
+# systemd 직접 실행 기준입니다).
+Environment=SERVER_HOST=0.0.0.0
 DropCapability=ALL
 NoNewPrivileges=true
+ReadOnly=true
+Tmpfs=/tmp
+Memory=1g
+PidsLimit=512
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:3300/api/health
+HealthInterval=15s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=20s
 
 [Service]
 Restart=always

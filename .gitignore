@@ -1,6 +1,9 @@
 node_modules/
 dist/
+# 비밀값 파일: 어떤 변형도 커밋하지 않습니다(예시 파일만 예외).
 .env
+.env.*
+!.env.example
 data/
 *.log
 coverage/

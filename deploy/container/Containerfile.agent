@@ -5,29 +5,39 @@ FROM docker.io/library/node:24-alpine AS build
 # node-pty(실제 PTY) 네이티브 모듈 빌드 도구
 RUN apk add --no-cache python3 make g++
 WORKDIR /app
+# 의존성 레이어: 워크스페이스 매니페스트만 먼저 복사합니다.
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
 COPY apps/agent/package.json apps/agent/
 COPY apps/console/package.json apps/console/
 COPY packages/shared/package.json packages/shared/
 RUN npm ci --no-audit --no-fund
+# 소스는 빌드에 필요한 워크스페이스만 복사합니다.
 COPY packages/shared packages/shared
 COPY apps/agent apps/agent
 RUN npm run build -w @sunset-linux/shared \
- && npm run build -w @sunset-linux/agent \
- && npm prune --omit=dev --no-audit --no-fund || true
+ && npm run build -w @sunset-linux/agent
+# prune 실패를 숨기지 않습니다. 실패하면 이미지 빌드 자체가 실패합니다.
+RUN npm prune --omit=dev --no-audit --no-fund
 
 FROM docker.io/library/node:24-alpine
+LABEL org.opencontainers.image.title="SUNSET Linux Manager agent" \
+      org.opencontainers.image.licenses="Apache-2.0"
 RUN apk add --no-cache bash coreutils tini libstdc++ \
  && mkdir -p /data /run/slm /home/demo /home/operator1 /home/viewer1 \
  && chown -R node:node /data /run/slm /home/demo /home/operator1 /home/viewer1
 WORKDIR /app
 ENV NODE_ENV=production AGENT_MODE=mock AGENT_SOCKET=/run/slm/agent.sock \
     AGENT_STATE_FILE=/data/agent-state.json AGENT_TERMINAL_CWD=/home/demo
+# 런타임에는 빌드 결과(dist)와 매니페스트만 넣습니다. 소스(.ts)는 넣지 않습니다.
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
-COPY --from=build --chown=node:node /app/packages/shared ./packages/shared
-COPY --from=build --chown=node:node /app/apps/agent ./apps/agent
+COPY --from=build --chown=node:node /app/packages/shared/package.json ./packages/shared/package.json
+COPY --from=build --chown=node:node /app/packages/shared/dist ./packages/shared/dist
+COPY --from=build --chown=node:node /app/apps/agent/package.json ./apps/agent/package.json
+COPY --from=build --chown=node:node /app/apps/agent/dist ./apps/agent/dist
 USER node
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
+  CMD test -S /run/slm/agent.sock || exit 1
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "apps/agent/dist/index.js"]

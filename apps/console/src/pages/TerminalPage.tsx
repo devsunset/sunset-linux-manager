@@ -2,13 +2,13 @@ import {
   forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState,
 } from "react";
 import {
-  ClipboardPaste, Copy, Maximize, Minimize, Plus, RotateCcw, Square,
-  TerminalSquare, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, Maximize,
+  Minimize, Minus, Plus, RotateCcw, Square, TerminalSquare, X,
 } from "lucide-react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { del, errMsg, post } from "../api";
+import { del, errText, post } from "../api";
 import { Badge, Empty, copyText, useApp, type Skin } from "../ui";
 
 /**
@@ -112,15 +112,21 @@ interface PaneHandle {
   end: () => Promise<void>;
   reconnect: () => void;
   focusFit: () => void;
+  sendInput: (data: string) => void;
 }
+
+export const MAX_TERMINAL_TABS = 8;
 
 const TerminalPane = forwardRef<PaneHandle, {
   tabKey: number;
   initialCwd?: string;
   active: boolean;
+  fontSize: number;
+  ctrlArmed: boolean;
+  onCtrlConsumed: () => void;
   onPatch: (key: number, patch: Partial<TabState>) => void;
-}>(function TerminalPane({ tabKey, initialCwd, active, onPatch }, ref) {
-  const { t, toast, skin } = useApp();
+}>(function TerminalPane({ tabKey, initialCwd, active, fontSize, ctrlArmed, onCtrlConsumed, onPatch }, ref) {
+  const { t, lang, toast, skin } = useApp();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -134,6 +140,10 @@ const TerminalPane = forwardRef<PaneHandle, {
 
   // Latest callbacks/values for use inside long-lived socket handlers.
   const tRef = useRef(t); tRef.current = t;
+  const langRef = useRef(lang); langRef.current = lang;
+  const fontSizeRef = useRef(fontSize); fontSizeRef.current = fontSize;
+  const ctrlArmedRef = useRef(ctrlArmed); ctrlArmedRef.current = ctrlArmed;
+  const onCtrlConsumedRef = useRef(onCtrlConsumed); onCtrlConsumedRef.current = onCtrlConsumed;
   const toastRef = useRef(toast); toastRef.current = toast;
   const skinRef = useRef(skin); skinRef.current = skin;
   const activeRef = useRef(active); activeRef.current = active;
@@ -259,9 +269,9 @@ const TerminalPane = forwardRef<PaneHandle, {
       ws.onerror = () => undefined;
     } catch (e) {
       if (gen !== generationRef.current) return;
-      setStatus("error", { error: errMsg(e) });
-      term.writeln(`\r\n[${errMsg(e)}]`);
-      toastRef.current(errMsg(e), false);
+      setStatus("error", { error: errText(e, langRef.current) });
+      term.writeln(`\r\n[${errText(e, langRef.current)}]`);
+      toastRef.current(errText(e, langRef.current), false);
     }
   }, [fitVisible, onPatch, sendResize, setStatus, stopPing, tabKey]);
 
@@ -332,18 +342,36 @@ const TerminalPane = forwardRef<PaneHandle, {
     });
   }, [fitVisible]);
 
+  const sendInput = useCallback((data: string) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "input", data }));
+    }
+    termRef.current?.focus();
+  }, []);
+
   useImperativeHandle(ref, () => ({
     copy: copySelection,
     paste: pasteClipboard,
     end,
     reconnect,
     focusFit,
+    sendInput,
   }));
 
   // Skin changes re-theme the live terminal without touching the session.
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = THEMES[skin];
   }, [skin]);
+
+  // Font size applies live to every tab and is persisted by the page.
+  useEffect(() => {
+    const term = termRef.current;
+    if (term && term.options.fontSize !== fontSize) {
+      term.options.fontSize = fontSize;
+      fitVisible();
+    }
+  }, [fontSize, fitVisible]);
 
   // Becoming the active tab: refit (hidden hosts have no size) and focus.
   useEffect(() => {
@@ -357,7 +385,7 @@ const TerminalPane = forwardRef<PaneHandle, {
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Noto Sans Mono', monospace",
-      fontSize: 14,
+      fontSize: fontSizeRef.current,
       lineHeight: 1.25,
       scrollback: 5000,
       theme: THEMES[skinRef.current],
@@ -370,9 +398,17 @@ const TerminalPane = forwardRef<PaneHandle, {
     fitVisible();
 
     const dataSub = term.onData((data) => {
+      let out = data;
+      // Mobile key bar: an armed Ctrl turns the next typed character into
+      // its control code (e.g. Ctrl then "c" sends ^C).
+      if (ctrlArmedRef.current && data.length > 0) {
+        const code = data[0].toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) out = String.fromCharCode(code - 64) + data.slice(1);
+        onCtrlConsumedRef.current();
+      }
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "input", data }));
+        ws.send(JSON.stringify({ type: "input", data: out }));
       }
     });
 
@@ -422,7 +458,7 @@ const TerminalPane = forwardRef<PaneHandle, {
 });
 
 export default function TerminalPage() {
-  const { t, settings, user } = useApp();
+  const { t, settings, user, toast, confirm } = useApp();
   const counterRef = useRef(1);
   const [tabs, setTabs] = useState<TabState[]>(() => {
     const { cwd } = terminalHashCwd();
@@ -432,10 +468,20 @@ export default function TerminalPage() {
     }];
   });
   const [activeKey, setActiveKey] = useState<number | null>(1);
+  const tabsRef = useRef<TabState[]>(tabs);
+  tabsRef.current = tabs;
   const paneRefs = useRef(new Map<number, PaneHandle>());
   const shellRef = useRef<HTMLDivElement>(null);
   const tabbarRef = useRef<HTMLDivElement>(null);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [fontSize, setFontSize] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("slm-terminal-font-size"));
+    return Number.isFinite(saved) && saved >= 10 && saved <= 22 ? saved : 14;
+  });
+  const [ctrlArmed, setCtrlArmed] = useState(false);
+  useEffect(() => {
+    localStorage.setItem("slm-terminal-font-size", String(fontSize));
+  }, [fontSize]);
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const lastHashRef = useRef(window.location.hash);
 
@@ -447,16 +493,24 @@ export default function TerminalPage() {
   }, []);
 
   const addTab = useCallback((cwd?: string) => {
+    if (tabsRef.current.length >= MAX_TERMINAL_TABS) {
+      toast(t("terminalTabLimit", { n: MAX_TERMINAL_TABS }), false);
+      return;
+    }
     const key = ++counterRef.current;
     setTabs((prev) => [...prev, {
       key, no: key, requestedCwd: cwd, status: "connecting",
       username: null, cwd: cwd ?? null, exitCode: null, error: null,
     }]);
     setActiveKey(key);
-  }, []);
+  }, [t, toast]);
 
-  const closeTab = (key: number) => {
-    const idx = tabs.findIndex((tab) => tab.key === key);
+  const closeTab = async (key: number) => {
+    const tab = tabs.find((x) => x.key === key);
+    if (tab && (tab.status === "connected" || tab.status === "connecting")) {
+      if (!(await confirm(t("terminalCloseTabQ"), t("terminalEndDesc")))) return;
+    }
+    const idx = tabs.findIndex((x) => x.key === key);
     const next = tabs.filter((tab) => tab.key !== key);
     setTabs(next);
     if (activeKey === key) {
@@ -590,10 +644,27 @@ export default function TerminalPage() {
           <button
             className="btn sm danger-ghost"
             disabled={!activeTab || activeTab.status === "exited" || activeTab.status === "error"}
-            onClick={() => void activePane()?.end()}
+            onClick={async () => {
+              if (await confirm(t("terminalEndQ"), t("terminalEndDesc"))) {
+                await activePane()?.end();
+              }
+            }}
           >
             <Square size={15} /> {t("endSession")}
           </button>
+          <span className="seg" role="group" aria-label={t("terminalFontSize")}>
+            <button
+              className="seg-btn" aria-label={t("terminalFontSmaller")} title={t("terminalFontSmaller")}
+              disabled={fontSize <= 10}
+              onClick={() => setFontSize((v) => Math.max(10, v - 1))}
+            ><Minus size={14} /></button>
+            <span className="seg-value" aria-label={`${t("terminalFontSize")} ${fontSize}`}>{fontSize}</span>
+            <button
+              className="seg-btn" aria-label={t("terminalFontLarger")} title={t("terminalFontLarger")}
+              disabled={fontSize >= 22}
+              onClick={() => setFontSize((v) => Math.min(22, v + 1))}
+            ><Plus size={14} /></button>
+          </span>
           <button
             className="btn sm"
             title={fullscreen ? t("terminalExitFullscreen") : t("terminalFullscreen")}
@@ -628,7 +699,7 @@ export default function TerminalPage() {
                   <button
                     className="terminal-tab-close" aria-label={t("terminalCloseTab")}
                     title={t("terminalCloseTab")}
-                    onClick={() => closeTab(tab.key)}
+                    onClick={() => void closeTab(tab.key)}
                   >
                     <X size={14} />
                   </button>
@@ -636,7 +707,11 @@ export default function TerminalPage() {
               );
             })}
           </div>
-          <button className="btn sm terminal-add-tab" onClick={() => addTab()}>
+          <button
+            className="btn sm terminal-add-tab" onClick={() => addTab()}
+            disabled={tabs.length >= MAX_TERMINAL_TABS}
+            title={tabs.length >= MAX_TERMINAL_TABS ? t("terminalTabLimit", { n: MAX_TERMINAL_TABS }) : undefined}
+          >
             <Plus size={15} /> {t("terminalNewTab")}
           </button>
         </div>
@@ -659,9 +734,42 @@ export default function TerminalPage() {
               tabKey={tab.key}
               initialCwd={tab.requestedCwd}
               active={tab.key === activeKey}
+              fontSize={fontSize}
+              ctrlArmed={ctrlArmed && tab.key === activeKey}
+              onCtrlConsumed={() => setCtrlArmed(false)}
               onPatch={onPatch}
             />
           ))}
+        </div>
+
+        <div className="terminal-keybar" role="group" aria-label={t("terminalKeys")}>
+          <button className="key-btn" aria-label={t("keyEsc")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x1b")}>{t("keyEsc")}</button>
+          <button className="key-btn" aria-label={t("keyTab")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\t")}>{t("keyTab")}</button>
+          <button
+            className={`key-btn ${ctrlArmed ? "armed" : ""}`} aria-label={t("keyCtrl")}
+            aria-pressed={ctrlArmed}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => { setCtrlArmed(!ctrlArmed); activePane()?.focusFit(); }}
+          >{t("keyCtrl")}</button>
+          <button className="key-btn" aria-label={t("keyCtrlC")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x03")}>^C</button>
+          <button className="key-btn" aria-label={t("keyLeft")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x1b[D")}><ArrowLeft size={16} /></button>
+          <button className="key-btn" aria-label={t("keyUp")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x1b[A")}><ArrowUp size={16} /></button>
+          <button className="key-btn" aria-label={t("keyDown")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x1b[B")}><ArrowDown size={16} /></button>
+          <button className="key-btn" aria-label={t("keyRight")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => activePane()?.sendInput("\x1b[C")}><ArrowRight size={16} /></button>
         </div>
       </div>
     </section>

@@ -5,3 +5,11 @@ resources:
   - pvc.yaml
   - deployment.yaml
   - service.yaml
+# 이미지 태그 정책: 운영 배포 시 아래 newTag를 실제 릴리스 버전으로,
+# 가능하면 다이제스트 고정(newName: ...@sha256:...)으로 교체하세요.
+# latest 태그는 운영에서 사용하지 않습니다.
+images:
+  - name: sunset-linux-manager/server
+    newTag: "1.0.0"
+  - name: sunset-linux-manager/agent
+    newTag: "1.0.0"

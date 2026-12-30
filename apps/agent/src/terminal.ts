@@ -1,12 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chownSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { clampTerminalSize, isAllowedShell, type TerminalSessionInfo } from "@sunset-linux/shared";
 import type { TerminalUserInfo } from "./backend.js";
-import { AgentError, badRequest, notFound } from "./errors.js";
+import { AgentError, badRequest, forbidden, notFound } from "./errors.js";
 
 const MAX_BUFFER_BYTES = 256 * 1024;
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -70,8 +70,12 @@ interface Session {
   rows: number;
   pty: PtyProcess | null;
   child: ChildProcess | null;
-  /** 절대 오프셋 기준 버퍼. 앞부분을 잘라내면 baseOffset이 그만큼 늘어난다. */
-  buffer: Buffer;
+  /**
+   * 절대 오프셋 기준 청크 배열 버퍼. append마다 전체를 복사하지 않는다.
+   * 앞부분을 잘라내면 baseOffset이 그만큼 늘어난다.
+   */
+  chunks: Buffer[];
+  bufferBytes: number;
   baseOffset: number;
   totalWritten: number;
   alive: boolean;
@@ -105,6 +109,8 @@ export interface TerminalOutput {
   next: number;
   alive: boolean;
   exitCode: number | null;
+  /** 버퍼 상한으로 이미 버려져 읽을 수 없는 바이트 수(손실 표시). */
+  droppedBytes: number;
 }
 
 export interface TerminalSessionDetail extends TerminalSessionInfo {
@@ -269,10 +275,29 @@ export class TerminalManager {
       user.uid !== undefined &&
       user.gid !== undefined;
 
+    if (
+      this.options.mode === "host" &&
+      typeof process.getuid === "function" &&
+      process.getuid() !== 0
+    ) {
+      // host 모드 에이전트는 root여야 사용자 uid로 강등할 수 있다.
+      throw forbidden("host 모드 에이전트는 root로 실행되어야 합니다.");
+    }
+
     let cwd: string;
     let home: string;
     if (this.options.mode === "mock") {
-      const base = this.options.mockCwd ?? join(tmpdir(), `slm-home-${user.username}`);
+      // mock 격리: 사용자별 전용 디렉터리(0700)를 홈으로 쓴다.
+      // 공용 cwd를 공유하면 다른 사용자의 파일과 서버 데이터에 닿을 수 있다.
+      const base = this.options.mockCwd
+        ? join(this.options.mockCwd, user.username)
+        : join(tmpdir(), `slm-home-${user.username}`);
+      mkdirSync(base, { recursive: true, mode: 0o700 });
+      try {
+        chmodSync(base, 0o700);
+      } catch {
+        // 권한 설정 실패는 치명적이지 않다.
+      }
       cwd = resolveSessionCwd(base, relCwd, null);
       home = realpathSync(base);
     } else {
@@ -281,6 +306,7 @@ export class TerminalManager {
       home = user.home;
     }
 
+    // 환경변수 화이트리스트: 에이전트 프로세스의 비밀값(토큰 등)은 상속하지 않는다.
     const env: Record<string, string> = {
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
@@ -291,6 +317,43 @@ export class TerminalManager {
       SHELL: shellPath,
       LANG: "C.UTF-8",
     };
+    if (this.options.mode === "mock") {
+      const userTmp = join(home, ".tmp");
+      mkdirSync(userTmp, { recursive: true, mode: 0o700 });
+      env.TMPDIR = userTmp;
+    }
+
+    // host+root: setpriv으로 uid/gid/보조 그룹을 정확히 대상 사용자로 맞춘다.
+    // Node spawn의 uid/gid 옵션만으로는 에이전트(root)의 보조 그룹이
+    // 자식에 남을 수 있어 --clear-groups/--groups로 명시 제거한다.
+    let command: string = shellPath;
+    let commandArgs: string[] = ["-i"];
+    if (isRootAgent) {
+      const setprivPath = ["/usr/bin/setpriv", "/bin/setpriv"].find((candidate) =>
+        existsSync(candidate),
+      );
+      if (!setprivPath) {
+        throw new AgentError(
+          500,
+          "TERMINAL_START_FAILED",
+          "setpriv를 찾을 수 없어 안전하게 터미널을 시작할 수 없습니다.",
+        );
+      }
+      const groupArgs =
+        user.groupIds && user.groupIds.length > 0
+          ? [`--groups=${[...new Set(user.groupIds)].join(",")}`]
+          : ["--clear-groups"];
+      command = setprivPath;
+      commandArgs = [
+        `--reuid=${user.uid}`,
+        `--regid=${user.gid}`,
+        ...groupArgs,
+        "--no-new-privs",
+        "--",
+        shellPath,
+        "-i",
+      ];
+    }
 
     const id = randomUUID();
     const session: Session = {
@@ -301,7 +364,8 @@ export class TerminalManager {
       rows,
       pty: null,
       child: null,
-      buffer: Buffer.alloc(0),
+      chunks: [],
+      bufferBytes: 0,
       baseOffset: 0,
       totalWritten: 0,
       alive: true,
@@ -313,11 +377,20 @@ export class TerminalManager {
 
     const append = (chunk: Buffer): void => {
       session.totalWritten += chunk.length;
-      session.buffer = Buffer.concat([session.buffer, chunk]);
-      if (session.buffer.length > MAX_BUFFER_BYTES) {
-        const drop = session.buffer.length - MAX_BUFFER_BYTES;
-        session.buffer = session.buffer.subarray(drop);
-        session.baseOffset += drop;
+      session.chunks.push(chunk);
+      session.bufferBytes += chunk.length;
+      while (session.bufferBytes > MAX_BUFFER_BYTES && session.chunks.length > 0) {
+        const drop = session.bufferBytes - MAX_BUFFER_BYTES;
+        const first = session.chunks[0] as Buffer;
+        if (first.length <= drop) {
+          session.chunks.shift();
+          session.bufferBytes -= first.length;
+          session.baseOffset += first.length;
+        } else {
+          session.chunks[0] = first.subarray(drop);
+          session.bufferBytes -= drop;
+          session.baseOffset += drop;
+        }
       }
       this.touch(session);
     };
@@ -332,13 +405,12 @@ export class TerminalManager {
     const pty = this.options.disablePty ? null : loadPty();
     if (pty) {
       try {
-        const proc = pty.spawn(shellPath, ["-i"], {
+        const proc = pty.spawn(command, commandArgs, {
           name: "xterm-256color",
           cols,
           rows,
           cwd,
           env,
-          ...(isRootAgent ? { uid: user.uid, gid: user.gid } : {}),
         });
         session.pty = proc;
         proc.onData((data) => append(Buffer.from(data, "utf8")));
@@ -360,11 +432,7 @@ export class TerminalManager {
         env: { ...env, COLUMNS: String(cols), LINES: String(rows) },
         stdio: ["pipe", "pipe", "pipe"],
       };
-      if (isRootAgent) {
-        spawnOptions.uid = user.uid;
-        spawnOptions.gid = user.gid;
-      }
-      const child = spawn(shellPath, ["-i"], spawnOptions);
+      const child = spawn(command, commandArgs, spawnOptions);
       session.child = child;
       child.stdout?.on("data", append);
       child.stderr?.on("data", append);
@@ -412,6 +480,12 @@ export class TerminalManager {
     if (Buffer.byteLength(data, "utf8") > MAX_INPUT_BYTES) {
       throw badRequest("입력 크기가 상한을 초과했습니다.");
     }
+    if (
+      session.child?.stdin &&
+      session.child.stdin.writableLength > MAX_INPUT_BYTES * 4
+    ) {
+      throw new AgentError(429, "TOO_MANY_SESSIONS", "터미널 입력이 너무 빠릅니다. 잠시 후 다시 시도해 주세요.");
+    }
     this.touch(session);
     if (session.pty) session.pty.write(data);
     else session.child?.stdin?.write(data);
@@ -440,8 +514,17 @@ export class TerminalManager {
   output(id: string, since: number): TerminalOutput {
     const session = this.get(id);
     const start = Math.max(since, session.baseOffset);
-    const from = start - session.baseOffset;
-    let slice = session.buffer.subarray(from);
+    const droppedBytes = Math.max(0, session.baseOffset - since);
+    const parts: Buffer[] = [];
+    let chunkStart = session.baseOffset;
+    for (const chunk of session.chunks) {
+      const chunkEnd = chunkStart + chunk.length;
+      if (chunkEnd > start) {
+        parts.push(chunk.subarray(Math.max(0, start - chunkStart)));
+      }
+      chunkStart = chunkEnd;
+    }
+    let slice = Buffer.concat(parts);
     let holdBack = 0;
     if (session.alive) {
       holdBack = incompleteUtf8Tail(slice);
@@ -452,6 +535,7 @@ export class TerminalManager {
       next: session.totalWritten - holdBack,
       alive: session.alive,
       exitCode: session.exitCode,
+      droppedBytes,
     };
   }
 

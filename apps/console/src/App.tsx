@@ -1,27 +1,33 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown, FolderOpen, Gauge, KeyRound, LogOut, Menu, Moon, ScrollText,
-  Settings as SettingsIcon, Share2, Sun, Sunset, TerminalSquare, Users, UsersRound, X,
+  Activity, ChevronDown, FolderOpen, Gauge, KeyRound, LogOut, Menu, Moon,
+  ScrollText, Server, Settings as SettingsIcon, Share2, Sun, Sunset,
+  TerminalSquare, Trash2, Users, UsersRound, X,
 } from "lucide-react";
-import { ApiError, errMsg, get, post } from "./api";
+import { ApiError, errText, get, post, setUnauthorizedHandler } from "./api";
 import { translate, type Lang, type MsgKey } from "./i18n";
-import type { AgentInfo, ConsoleUser, MeResponse, SiteSettings } from "./types";
-import { Badge, Ctx, Field, Modal, Spinner, useToastConfirm, type Skin } from "./ui";
+import type { AgentInfo, AuthConfig, ConsoleUser, MeResponse, SiteSettings } from "./types";
+import {
+  Badge, Ctx, ErrorBoundary, Field, Modal, Spinner, useToastConfirm,
+  type PageKey, type Skin,
+} from "./ui";
 import Dashboard from "./pages/Dashboard";
 import Files from "./pages/Files";
+import TrashPage from "./pages/Trash";
 import UsersPage from "./pages/Users";
 import Groups from "./pages/Groups";
+import Services from "./pages/Services";
+import Processes from "./pages/Processes";
 const TerminalPage = lazy(() => import("./pages/TerminalPage"));
 import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import Settings, { PasswordForm } from "./pages/Settings";
 
-type Page = "dashboard" | "files" | "users" | "groups" | "terminal" | "shares" | "audit" | "settings";
+type Page = PageKey;
 
 /**
  * Parse the hash route. Both the plain form ("#terminal") and the slashed
- * form with a query ("#/terminal?cwd=/some/path", used by the file manager's
- * "open terminal here") are accepted.
+ * form with a query ("#/terminal?cwd=/some/path", "#files?path=…") are accepted.
  */
 function pageFromHash(): Page | null {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -29,15 +35,19 @@ function pageFromHash(): Page | null {
   return NAV.some((n) => n.page === name) ? name : null;
 }
 
-const NAV: { page: Page; label: MsgKey; perm: string; icon: React.ReactNode }[] = [
+const NAV: { page: Page; label: MsgKey; perm: string | null; icon: React.ReactNode }[] = [
   { page: "dashboard", label: "navDashboard", perm: "dashboard.read", icon: <Gauge size={18} /> },
   { page: "files", label: "navFiles", perm: "files.read", icon: <FolderOpen size={18} /> },
+  { page: "trash", label: "navTrash", perm: "files.read", icon: <Trash2 size={18} /> },
   { page: "users", label: "navUsers", perm: "users.read", icon: <Users size={18} /> },
   { page: "groups", label: "navGroups", perm: "groups.read", icon: <UsersRound size={18} /> },
+  { page: "services", label: "navServices", perm: "services.read", icon: <Server size={18} /> },
+  { page: "processes", label: "navProcesses", perm: "processes.read", icon: <Activity size={18} /> },
   { page: "terminal", label: "navTerminal", perm: "terminal.use", icon: <TerminalSquare size={18} /> },
   { page: "shares", label: "navShares", perm: "files.share", icon: <Share2 size={18} /> },
   { page: "audit", label: "navAudit", perm: "audit.read", icon: <ScrollText size={18} /> },
-  { page: "settings", label: "navSettings", perm: "settings.write", icon: <SettingsIcon size={18} /> },
+  // Settings also hosts the user's own sessions / 2FA, so it is always visible.
+  { page: "settings", label: "navSettings", perm: null, icon: <SettingsIcon size={18} /> },
 ];
 
 const DEMO = [
@@ -45,6 +55,18 @@ const DEMO = [
   { label: "demoOperator" as MsgKey, username: "operator", password: "operator1234!" },
   { label: "demoViewer" as MsgKey, username: "viewer", password: "viewer1234!" },
 ];
+
+function initialLang(): Lang {
+  const stored = localStorage.getItem("slm-lang");
+  if (stored === "ko" || stored === "en") return stored;
+  return navigator.language.toLowerCase().startsWith("ko") ? "ko" : "en";
+}
+function initialSkin(): Skin {
+  const fromDom = document.documentElement.dataset.skin;
+  if (fromDom === "light" || fromDom === "sunset" || fromDom === "dark") return fromDom;
+  const s = localStorage.getItem("slm-skin");
+  return s === "light" || s === "sunset" ? s : "dark";
+}
 
 function Logo() {
   return (
@@ -58,11 +80,8 @@ function Logo() {
 }
 
 export default function App() {
-  const [lang, setLang] = useState<Lang>(() => (localStorage.getItem("slm-lang") === "en" ? "en" : "ko"));
-  const [skin, setSkin] = useState<Skin>(() => {
-    const s = localStorage.getItem("slm-skin");
-    return s === "light" || s === "sunset" ? s : "dark";
-  });
+  const [lang, setLang] = useState<Lang>(initialLang);
+  const [skin, setSkin] = useState<Skin>(initialSkin);
   const { toast, confirm, overlay, t } = useToastConfirm(lang);
 
   const [booting, setBooting] = useState(true);
@@ -70,24 +89,32 @@ export default function App() {
   const [agent, setAgent] = useState<AgentInfo>({ mode: "demo", ok: false });
   const [settings, setSettings] = useState<SiteSettings>({ siteName: "SUNSET Linux Manager", terminalEnabled: true });
   const [page, setPageState] = useState<Page>(() => pageFromHash() ?? "dashboard");
+  const userRef = useRef<ConsoleUser | null>(null);
+  userRef.current = user;
+
+  /** Menu navigation pushes a history entry so the browser back button works. */
   const setPage = useCallback((p: Page) => {
     setPageState(p);
-    // Keep an existing "#/terminal?cwd=…" hash intact; TerminalPage reads it.
-    const keepTerminalHash = p === "terminal" && pageFromHash() === "terminal";
-    if (!keepTerminalHash && window.location.hash !== `#${p}`) {
-      window.history.replaceState(null, "", `#${p}`);
+    if (pageFromHash() !== p) {
+      window.history.pushState(null, "", `#${p}`);
     }
   }, []);
-  // Follow hash changes made outside the nav (file manager "open terminal
-  // here" sets "#/terminal?cwd=…", browser back/forward, manual edits).
+
+  // Follow back/forward and hash changes made outside the nav (file manager
+  // "open terminal here" sets "#/terminal?cwd=…", file path links, …).
   useEffect(() => {
-    const onHashChange = () => {
+    const sync = () => {
       const p = pageFromHash();
       if (p) { setPageState(p); setSidebarOpen(false); }
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", sync);
+    window.addEventListener("popstate", sync);
+    return () => {
+      window.removeEventListener("hashchange", sync);
+      window.removeEventListener("popstate", sync);
+    };
   }, []);
+
   // Once visited, the terminal stays mounted (hidden) so its sessions and
   // scrollback survive switching to another menu and back.
   const [terminalVisited, setTerminalVisited] = useState(() => pageFromHash() === "terminal");
@@ -106,19 +133,34 @@ export default function App() {
   }, [lang]);
   useEffect(() => { document.title = settings.siteName || "SUNSET Linux Manager"; }, [settings.siteName]);
 
+  // Session expiry anywhere in the app returns to the login screen.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (userRef.current) {
+        setUser(null);
+        setPwModal(false);
+        toast(translate(lang, "sessionExpired"), false);
+      }
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [lang, toast]);
+
   const applyMe = useCallback((me: MeResponse) => {
     setUser(me.user);
     setAgent(me.agent);
     setSettings(me.settings);
     const allowed = (n: (typeof NAV)[number]) =>
-      me.user.permissions.includes(n.perm)
-      || (n.page === "settings" && me.user.permissions.includes("accounts.write"));
+      n.perm === null || me.user.permissions.includes(n.perm);
     setPageState((cur) => {
       const curNav = NAV.find((n) => n.page === cur);
       if (curNav && allowed(curNav)) return cur;
-      return NAV.find(allowed)?.page ?? "dashboard";
+      return NAV.find(allowed)?.page ?? "settings";
     });
   }, []);
+
+  const refreshMe = useCallback(async () => {
+    applyMe(await get<MeResponse>("/api/auth/me"));
+  }, [applyMe]);
 
   useEffect(() => {
     get<MeResponse>("/api/auth/me")
@@ -132,9 +174,12 @@ export default function App() {
     [user],
   );
   const navVisible = useCallback(
-    (n: (typeof NAV)[number]) => can(n.perm) || (n.page === "settings" && can("accounts.write")),
+    (n: (typeof NAV)[number]) => n.perm === null || can(n.perm),
     [can],
   );
+  const updateUser = useCallback((patch: Partial<ConsoleUser>) => {
+    setUser((u) => (u ? { ...u, ...patch } : u));
+  }, []);
 
   const logout = async () => {
     setUserMenuOpen(false);
@@ -143,8 +188,11 @@ export default function App() {
   };
 
   const ctx = useMemo(
-    () => (user ? { lang, skin, t, user, can, agent, settings, setSettings, toast, confirm } : null),
-    [lang, skin, t, user, can, agent, settings, toast, confirm],
+    () => (user ? {
+      lang, skin, t, user, can, agent, settings, setSettings, toast, confirm,
+      navigate: setPage, updateUser, refreshMe,
+    } : null),
+    [lang, skin, t, user, can, agent, settings, toast, confirm, setPage, updateUser, refreshMe],
   );
 
   if (booting) {
@@ -156,10 +204,7 @@ export default function App() {
       <>
         <Login
           lang={lang} setLang={setLang} skin={skin} setSkin={setSkin}
-          onLogin={async () => {
-            const me = await get<MeResponse>("/api/auth/me");
-            applyMe(me);
-          }}
+          onLogin={refreshMe}
         />
         {overlay}
       </>
@@ -167,6 +212,7 @@ export default function App() {
   }
 
   const agentLabel = agent.mode === "host" ? t("agentHost") : agent.mode === "mock" || agent.mode === "demo" ? t("agentDemo") : agent.mode;
+  const agentFull = `${agentLabel} · ${agent.ok ? t("agentOk") : t("agentDown")}${agent.version ? ` · v${agent.version}` : ""}`;
 
   return (
     <Ctx.Provider value={ctx}>
@@ -190,16 +236,13 @@ export default function App() {
               <button
                 key={n.page}
                 className={`nav-item ${page === n.page ? "active" : ""}`}
+                aria-current={page === n.page ? "page" : undefined}
                 onClick={() => { setPage(n.page); setSidebarOpen(false); }}
               >
                 {n.icon}<span>{t(n.label)}</span>
               </button>
             ))}
           </nav>
-          <div className="sidebar-foot muted small">
-            {agentLabel} · {agent.ok ? t("agentOk") : t("agentDown")}
-            {agent.version ? ` · v${agent.version}` : ""}
-          </div>
         </aside>
 
         <div className="main-col">
@@ -208,23 +251,32 @@ export default function App() {
               <Menu size={20} />
             </button>
             <strong className="topbar-site">{settings.siteName || t("appName")}</strong>
+            {/* Agent status lives here only (no duplicate in sidebar/dashboard). */}
             <Badge tone={agent.ok ? "ok" : "err"}>
-              {agentLabel} · {agent.ok ? t("agentOk") : t("agentDown")}
+              <span className={`status-dot ${agent.ok ? "connected" : "error"}`} aria-hidden="true" />
+              <span className="agent-badge-text" title={agentFull}>
+                {agentLabel} · {agent.ok ? t("agentOk") : t("agentDown")}
+              </span>
+              <span className="agent-badge-short">{agent.ok ? t("agentOk") : t("agentDown")}</span>
             </Badge>
             <div className="topbar-spacer" />
             <div className="seg" role="group" aria-label={t("language")}>
-              <button className={lang === "ko" ? "seg-btn active" : "seg-btn"} onClick={() => setLang("ko")}>KO</button>
-              <button className={lang === "en" ? "seg-btn active" : "seg-btn"} onClick={() => setLang("en")}>EN</button>
+              <button className={lang === "ko" ? "seg-btn active" : "seg-btn"} aria-pressed={lang === "ko"} onClick={() => setLang("ko")}>KO</button>
+              <button className={lang === "en" ? "seg-btn active" : "seg-btn"} aria-pressed={lang === "en"} onClick={() => setLang("en")}>EN</button>
             </div>
             <div className="seg" role="group" aria-label={t("skin")}>
-              <button className={skin === "dark" ? "seg-btn active" : "seg-btn"} title={t("skinDark")} aria-label={t("skinDark")} onClick={() => setSkin("dark")}><Moon size={15} /></button>
-              <button className={skin === "light" ? "seg-btn active" : "seg-btn"} title={t("skinLight")} aria-label={t("skinLight")} onClick={() => setSkin("light")}><Sun size={15} /></button>
-              <button className={skin === "sunset" ? "seg-btn active" : "seg-btn"} title={t("skinSunset")} aria-label={t("skinSunset")} onClick={() => setSkin("sunset")}><Sunset size={15} /></button>
+              <button className={skin === "dark" ? "seg-btn active" : "seg-btn"} title={t("skinDark")} aria-label={t("skinDark")} aria-pressed={skin === "dark"} onClick={() => setSkin("dark")}><Moon size={15} /></button>
+              <button className={skin === "light" ? "seg-btn active" : "seg-btn"} title={t("skinLight")} aria-label={t("skinLight")} aria-pressed={skin === "light"} onClick={() => setSkin("light")}><Sun size={15} /></button>
+              <button className={skin === "sunset" ? "seg-btn active" : "seg-btn"} title={t("skinSunset")} aria-label={t("skinSunset")} aria-pressed={skin === "sunset"} onClick={() => setSkin("sunset")}><Sunset size={15} /></button>
             </div>
             <div className="user-menu-wrap">
-              <button className="btn user-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-haspopup="menu">
+              <button
+                className="btn user-btn" aria-haspopup="menu" aria-expanded={userMenuOpen}
+                onClick={() => setUserMenuOpen(!userMenuOpen)}
+                onKeyDown={(e) => { if (e.key === "Escape") setUserMenuOpen(false); }}
+              >
                 <span className="avatar">{(user.displayName || user.username).slice(0, 1).toUpperCase()}</span>
-                <span className="hide-sm">{user.displayName || user.username}</span>
+                <span className="hide-sm user-btn-name">{user.displayName || user.username}</span>
                 <ChevronDown size={15} />
               </button>
               {userMenuOpen && (
@@ -236,10 +288,11 @@ export default function App() {
                       <span className="muted small">{user.username} · {user.role}
                         {user.linuxUsername ? ` · ${user.linuxUsername}` : ""}</span>
                     </div>
-                    <button onClick={() => { setUserMenuOpen(false); setPwModal(true); }}>
+                    {/* Password change lives here only (not duplicated in Settings). */}
+                    <button role="menuitem" onClick={() => { setUserMenuOpen(false); setPwModal(true); }}>
                       <KeyRound size={15} /> {t("changePassword")}
                     </button>
-                    <button onClick={() => void logout()}>
+                    <button role="menuitem" onClick={() => void logout()}>
                       <LogOut size={15} /> {t("logout")}
                     </button>
                   </div>
@@ -249,19 +302,24 @@ export default function App() {
           </header>
 
           <main className="content">
-            {page === "dashboard" && (can("dashboard.read") ? <Dashboard /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "files" && (can("files.read") ? <Files /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "users" && (can("users.read") ? <UsersPage /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "groups" && (can("groups.read") ? <Groups /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "terminal" && !can("terminal.use") && <p className="empty">{t("noPermission")}</p>}
-            {terminalVisited && can("terminal.use") && (
-              <div className="terminal-keepalive" hidden={page !== "terminal"}>
-                <Suspense fallback={<Spinner />}><TerminalPage /></Suspense>
-              </div>
-            )}
-            {page === "shares" && (can("files.share") ? <Shares /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "audit" && (can("audit.read") ? <Audit /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "settings" && <Settings />}
+            <ErrorBoundary lang={lang} resetKey={page}>
+              {page === "dashboard" && (can("dashboard.read") ? <Dashboard /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "files" && (can("files.read") ? <Files /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "trash" && (can("files.read") ? <TrashPage /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "users" && (can("users.read") ? <UsersPage /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "groups" && (can("groups.read") ? <Groups /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "services" && (can("services.read") ? <Services /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "processes" && (can("processes.read") ? <Processes /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "terminal" && !can("terminal.use") && <p className="empty">{t("noPermission")}</p>}
+              {terminalVisited && can("terminal.use") && (
+                <div className="terminal-keepalive" hidden={page !== "terminal"}>
+                  <Suspense fallback={<Spinner />}><TerminalPage /></Suspense>
+                </div>
+              )}
+              {page === "shares" && (can("files.share") ? <Shares /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "audit" && (can("audit.read") ? <Audit /> : <p className="empty">{t("noPermission")}</p>)}
+              {page === "settings" && <Settings />}
+            </ErrorBoundary>
           </main>
         </div>
       </div>
@@ -285,18 +343,45 @@ function Login({
   const t = (k: MsgKey, params?: Record<string, string | number>) => translate(lang, k, params);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [totp, setTotp] = useState("");
+  const [needTotp, setNeedTotp] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
 
-  const submit = async (u = username, p = password) => {
+  // Demo credentials are shown only when the server says demo mode is on.
+  useEffect(() => {
+    let alive = true;
+    get<AuthConfig>("/api/auth/config")
+      .then((c) => { if (alive) setDemoMode(Boolean(c.demoMode)); })
+      .catch(() => { if (alive) setDemoMode(false); });
+    return () => { alive = false; };
+  }, []);
+
+  const submit = async (u = username, p = password, code?: string) => {
     if (!u.trim() || !p) { setError(t("required")); return; }
+    if (needTotp && !(code ?? totp).trim()) { setError(t("totpCodeHint")); return; }
     setBusy(true);
     setError("");
     try {
-      await post("/api/auth/login", { username: u.trim(), password: p });
+      const body: { username: string; password: string; totp?: string } = {
+        username: u.trim(), password: p,
+      };
+      const c = (code ?? totp).trim();
+      if (c) body.totp = c;
+      await post("/api/auth/login", body);
       await onLogin();
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 401 ? t("loginFailed") : errMsg(e));
+      if (e instanceof ApiError && e.status === 401 && e.code === "TOTP_REQUIRED") {
+        setNeedTotp(true);
+        setError("");
+      } else if (e instanceof ApiError && e.status === 401 && needTotp) {
+        setError(t("totpInvalid"));
+      } else if (e instanceof ApiError && e.status === 401) {
+        setError(t("loginFailed"));
+      } else {
+        setError(errText(e, lang));
+      }
     } finally { setBusy(false); }
   };
 
@@ -304,13 +389,13 @@ function Login({
     <div className="login-wrap">
       <div className="login-tools">
         <div className="seg" role="group" aria-label={t("language")}>
-          <button className={lang === "ko" ? "seg-btn active" : "seg-btn"} onClick={() => setLang("ko")}>KO</button>
-          <button className={lang === "en" ? "seg-btn active" : "seg-btn"} onClick={() => setLang("en")}>EN</button>
+          <button className={lang === "ko" ? "seg-btn active" : "seg-btn"} aria-pressed={lang === "ko"} onClick={() => setLang("ko")}>KO</button>
+          <button className={lang === "en" ? "seg-btn active" : "seg-btn"} aria-pressed={lang === "en"} onClick={() => setLang("en")}>EN</button>
         </div>
         <div className="seg" role="group" aria-label={t("skin")}>
-          <button className={skin === "dark" ? "seg-btn active" : "seg-btn"} aria-label={t("skinDark")} onClick={() => setSkin("dark")}><Moon size={15} /></button>
-          <button className={skin === "light" ? "seg-btn active" : "seg-btn"} aria-label={t("skinLight")} onClick={() => setSkin("light")}><Sun size={15} /></button>
-          <button className={skin === "sunset" ? "seg-btn active" : "seg-btn"} aria-label={t("skinSunset")} onClick={() => setSkin("sunset")}><Sunset size={15} /></button>
+          <button className={skin === "dark" ? "seg-btn active" : "seg-btn"} aria-label={t("skinDark")} aria-pressed={skin === "dark"} onClick={() => setSkin("dark")}><Moon size={15} /></button>
+          <button className={skin === "light" ? "seg-btn active" : "seg-btn"} aria-label={t("skinLight")} aria-pressed={skin === "light"} onClick={() => setSkin("light")}><Sun size={15} /></button>
+          <button className={skin === "sunset" ? "seg-btn active" : "seg-btn"} aria-label={t("skinSunset")} aria-pressed={skin === "sunset"} onClick={() => setSkin("sunset")}><Sunset size={15} /></button>
         </div>
       </div>
       <div className="login-card card">
@@ -319,35 +404,61 @@ function Login({
           <h1>{t("appName")}</h1>
           <p className="muted">{t("appTagline")}</p>
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <Field label={t("username")}>
-            <input className="input" value={username} autoFocus autoComplete="username"
-              onChange={(e) => setUsername(e.target.value)} />
-          </Field>
-          <Field label={t("password")}>
-            <input className="input" type="password" value={password} autoComplete="current-password"
-              onChange={(e) => setPassword(e.target.value)} />
-          </Field>
-          {error && <div className="form-error" role="alert">{error}</div>}
-          <button type="submit" className="btn primary block" disabled={busy}>
-            {busy ? t("loggingIn") : t("login")}
-          </button>
-        </form>
-        <div className="demo-box">
-          <div className="muted small">{t("demoAccounts")}</div>
-          <div className="demo-grid">
-            {DEMO.map((d) => (
-              <button
-                key={d.username} className="demo-btn"
-                onClick={() => { setUsername(d.username); setPassword(d.password); setError(""); }}
-              >
-                <strong>{t(d.label)}</strong>
-                <span className="mono small">{d.username}</span>
-                <span className="mono small">{d.password}</span>
-              </button>
-            ))}
+        {needTotp ? (
+          <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <h2 className="login-step-title">{t("totpLoginTitle")}</h2>
+            <p className="muted">{t("totpLoginDesc")}</p>
+            <Field label={t("totpCode")}>
+              <input
+                className="input mono totp-input" value={totp} autoFocus
+                inputMode="numeric" autoComplete="one-time-code" maxLength={16}
+                onChange={(e) => setTotp(e.target.value)}
+              />
+            </Field>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <button type="submit" className="btn primary block" disabled={busy}>
+              {busy ? t("loggingIn") : t("verify")}
+            </button>
+            <button
+              type="button" className="btn block login-back"
+              onClick={() => { setNeedTotp(false); setTotp(""); setError(""); }}
+            >
+              {t("backToLogin")}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <Field label={t("username")}>
+              <input className="input" value={username} autoFocus autoComplete="username"
+                onChange={(e) => setUsername(e.target.value)} />
+            </Field>
+            <Field label={t("password")}>
+              <input className="input" type="password" value={password} autoComplete="current-password"
+                onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <button type="submit" className="btn primary block" disabled={busy}>
+              {busy ? t("loggingIn") : t("login")}
+            </button>
+          </form>
+        )}
+        {demoMode && !needTotp && (
+          <div className="demo-box">
+            <div className="muted small">{t("demoAccounts")}</div>
+            <div className="demo-grid">
+              {DEMO.map((d) => (
+                <button
+                  key={d.username} className="demo-btn"
+                  onClick={() => { setUsername(d.username); setPassword(d.password); setError(""); }}
+                >
+                  <strong>{t(d.label)}</strong>
+                  <span className="mono small">{d.username}</span>
+                  <span className="mono small">{d.password}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

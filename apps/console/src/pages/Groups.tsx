@@ -1,70 +1,84 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Plus, RefreshCw, Search, Trash2, UserMinus, UserPlus, X } from "lucide-react";
-import { del, errMsg, get, post } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { del, errText, get, post, qs } from "../api";
 import { NAME_RE, type LinuxGroup, type LinuxUser } from "../types";
-import { Badge, Empty, Field, Modal, Skeleton, useApp } from "../ui";
+import {
+  Badge, Field, ListState, Modal, Pagination, SearchSelect, useApp, useDebounced, useFetch,
+} from "../ui";
+
+const PAGE_SIZE = 20;
 
 export default function Groups() {
-  const { t, toast, confirm, can } = useApp();
+  const { t, lang, toast, confirm, can } = useApp();
   const canWrite = can("groups.write");
-  const [items, setItems] = useState<LinuxGroup[]>([]);
-  const [users, setUsers] = useState<LinuxUser[]>([]);
   const [q, setQ] = useState("");
-  const [loading, setLoading] = useState(true);
+  const dq = useDebounced(q);
+  const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [memberPick, setMemberPick] = useState<Record<string, string>>({});
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const r = await get<{ items: LinuxGroup[] }>("/api/linux-groups");
-      setItems(r.items);
-    } catch (e) { toast(errMsg(e), false); }
-    finally { setLoading(false); }
-  }, [toast]);
+  useEffect(() => { setPage(1); }, [dq]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    if (canWrite && can("users.read")) {
-      get<{ items: LinuxUser[] }>("/api/linux-users?page=1&pageSize=200")
-        .then((r) => setUsers(r.items))
-        .catch(() => setUsers([]));
-    }
-  }, [canWrite, can]);
-
-  const filtered = useMemo(
-    () => items.filter((g) => g.name.toLowerCase().includes(q.trim().toLowerCase())),
-    [items, q],
+  const { data, loading, error, reload } = useFetch<{ total: number; items: LinuxGroup[] }>(
+    async (signal) => {
+      const r = await get<{ total?: number; items?: LinuxGroup[] } | LinuxGroup[]>(
+        `/api/linux-groups${qs({ q: dq, page, pageSize: PAGE_SIZE })}`, signal,
+      );
+      if (Array.isArray(r)) {
+        const needle = dq.trim().toLowerCase();
+        const filtered = needle ? r.filter((g) => g.name.toLowerCase().includes(needle)) : r;
+        return { total: filtered.length, items: filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) };
+      }
+      const items = r.items ?? [];
+      if (r.total === undefined) {
+        // Server returned the full list: filter/page on the client.
+        const needle = dq.trim().toLowerCase();
+        const filtered = needle ? items.filter((g) => g.name.toLowerCase().includes(needle)) : items;
+        return { total: filtered.length, items: filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) };
+      }
+      return { total: r.total, items };
+    },
+    [dq, page],
   );
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   const removeGroup = async (g: LinuxGroup) => {
     if (!(await confirm(t("deleteGroupQ", { name: g.name })))) return;
     try {
       await del(`/api/linux-groups/${encodeURIComponent(g.name)}`);
       toast(t("deleted"));
-      await load();
-    } catch (e) { toast(errMsg(e), false); }
+      reload();
+    } catch (e) { toast(errText(e, lang), false); }
   };
 
-  const addMember = async (g: LinuxGroup) => {
-    const username = memberPick[g.name];
-    if (!username) return;
+  const addMember = async (g: LinuxGroup, username: string) => {
     try {
       await post(`/api/linux-groups/${encodeURIComponent(g.name)}/members`, { username });
-      toast(t("saved"));
-      setMemberPick((p) => ({ ...p, [g.name]: "" }));
-      await load();
-    } catch (e) { toast(errMsg(e), false); }
+      toast(t("memberAdded", { name: username }));
+      reload();
+    } catch (e) { toast(errText(e, lang), false); }
   };
 
   const removeMember = async (g: LinuxGroup, username: string) => {
+    if (!(await confirm(t("removeMemberQ", { name: username })))) return;
     try {
       await del(`/api/linux-groups/${encodeURIComponent(g.name)}/members/${encodeURIComponent(username)}`);
-      toast(t("deleted"));
-      await load();
-    } catch (e) { toast(errMsg(e), false); }
+      toast(t("memberRemoved", { name: username }));
+      reload();
+    } catch (e) { toast(errText(e, lang), false); }
   };
+
+  const loadUserOptions = useMemo(
+    () => async (query: string, signal: AbortSignal): Promise<string[]> => {
+      const r = await get<{ items?: LinuxUser[] } | LinuxUser[]>(
+        `/api/linux-users${qs({ q: query, page: 1, pageSize: 20 })}`, signal,
+      );
+      const users = Array.isArray(r) ? r : (r.items ?? []);
+      return users.map((u) => u.username);
+    },
+    [],
+  );
 
   return (
     <section>
@@ -76,7 +90,7 @@ export default function Groups() {
               <Plus size={15} /> {t("newGroup")}
             </button>
           )}
-          <button className="btn" onClick={() => void load()} disabled={loading}>
+          <button className="btn" onClick={reload} disabled={loading}>
             <RefreshCw size={15} className={loading ? "spin" : ""} /> {t("refresh")}
           </button>
         </div>
@@ -87,22 +101,25 @@ export default function Groups() {
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("searchGroups")} aria-label={t("search")} />
         </div>
       </div>
-      {loading ? <Skeleton /> : filtered.length === 0 ? <Empty text={t("empty")} /> : (
+      <ListState
+        loading={loading} error={error} isEmpty={items.length === 0}
+        searching={dq.trim() !== ""} onRetry={reload}
+      >
         <div className="card group-list">
-          {filtered.map((g) => {
+          {items.map((g) => {
             const open = expanded === g.name;
-            const candidates = users.filter((u) => !g.members.includes(u.username));
             return (
               <div key={g.name} className="group-row">
                 <div className="group-head">
                   <button
                     className="group-toggle" aria-expanded={open}
+                    aria-label={open ? t("collapseGroup", { name: g.name }) : t("expandGroup", { name: g.name })}
                     onClick={() => setExpanded(open ? null : g.name)}
                   >
                     {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <span className="strong">{g.name}</span>
+                    <span className="strong ellipsis" title={g.name}>{g.name}</span>
                     <Badge>{t("gid")} {g.gid}</Badge>
-                    <span className="muted">{t("memberCount", { n: g.members.length })}</span>
+                    <span className="muted">{t("members")} {t("memberCount", { n: g.members.length })}</span>
                   </button>
                   {canWrite && (
                     <button className="btn sm danger-ghost" onClick={() => void removeGroup(g)}>
@@ -117,7 +134,7 @@ export default function Groups() {
                         ? <span className="muted">{t("noMembers")}</span>
                         : g.members.map((m) => (
                           <span key={m} className="member-chip">
-                            {m}
+                            <span className="ellipsis" title={m}>{m}</span>
                             {canWrite && (
                               <button
                                 className="chip-x" aria-label={`${t("removeMember")} ${m}`}
@@ -128,25 +145,16 @@ export default function Groups() {
                           </span>
                         ))}
                     </div>
-                    {canWrite && (
+                    {canWrite && can("users.read") && (
                       <div className="add-member">
-                        <select
-                          className="input grow" value={memberPick[g.name] ?? ""}
-                          aria-label={t("selectUser")}
-                          onChange={(e) => setMemberPick((p) => ({ ...p, [g.name]: e.target.value }))}
-                        >
-                          <option value="">{t("selectUser")}</option>
-                          {candidates.map((u) => <option key={u.username} value={u.username}>{u.username}</option>)}
-                        </select>
-                        <button
-                          className="btn" disabled={!memberPick[g.name]}
-                          onClick={() => void addMember(g)}
-                        >
-                          <UserPlus size={15} /> {t("addMember")}
-                        </button>
-                        {g.members.length > 0 && (
-                          <span className="muted small hide-sm"><UserMinus size={13} /> {t("removeMember")}</span>
-                        )}
+                        <SearchSelect
+                          placeholder={t("searchUserToAdd")}
+                          label={`${t("addMember")}: ${g.name}`}
+                          loadOptions={loadUserOptions}
+                          exclude={g.members}
+                          onPick={(username) => void addMember(g, username)}
+                        />
+                        <span className="muted small">{t("addMember")}</span>
                       </div>
                     )}
                   </div>
@@ -155,16 +163,17 @@ export default function Groups() {
             );
           })}
         </div>
-      )}
+      </ListState>
+      <Pagination page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} />
       {creating && (
-        <CreateGroupModal onClose={() => setCreating(false)} onDone={async () => { setCreating(false); await load(); }} />
+        <CreateGroupModal onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload(); }} />
       )}
     </section>
   );
 }
 
-function CreateGroupModal({ onClose, onDone }: { onClose: () => void; onDone: () => Promise<void> }) {
-  const { t, toast } = useApp();
+function CreateGroupModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { t, lang, toast } = useApp();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -175,8 +184,8 @@ function CreateGroupModal({ onClose, onDone }: { onClose: () => void; onDone: ()
     try {
       await post("/api/linux-groups", { name: name.trim() });
       toast(t("groupCreated"));
-      await onDone();
-    } catch (e) { toast(errMsg(e), false); }
+      onDone();
+    } catch (e) { toast(errText(e, lang), false); }
     finally { setBusy(false); }
   };
 
@@ -185,6 +194,7 @@ function CreateGroupModal({ onClose, onDone }: { onClose: () => void; onDone: ()
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Field label={t("groupName")} error={error} hint={t("invalidUsername")}>
           <input className="input" value={name} autoFocus autoComplete="off"
+            aria-invalid={Boolean(error)}
             onChange={(e) => { setName(e.target.value); setError(""); }} />
         </Field>
         <div className="modal-actions">

@@ -3,6 +3,7 @@ import type { WebSocket } from "ws";
 import { z } from "zod";
 import {
   clampTerminalSize,
+  isReservedName,
   type TerminalServerMessage,
   type TerminalSessionInfo,
 } from "@sunset-linux/shared";
@@ -27,7 +28,11 @@ interface AgentTerminalOutput {
   next: number;
   alive: boolean;
   exitCode: number | null;
+  droppedBytes?: number;
 }
+
+const WS_MAX_QUEUED_MESSAGES = 100;
+const WS_MAX_QUEUED_BYTES = 256 * 1024;
 
 /**
  * 웹 터미널 라우트.
@@ -42,6 +47,36 @@ interface AgentTerminalOutput {
 export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): void {
   /** 세션별 열린 WS 소켓 (DELETE 시 exit 통지용) */
   const socketsBySession = new Map<string, Set<WebSocket>>();
+
+  const closeSession = async (id: string): Promise<void> => {
+    ctx.terminalSessions.delete(id);
+    const sockets = socketsBySession.get(id);
+    if (sockets) {
+      for (const socket of sockets) {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(
+            JSON.stringify({ type: "exit", code: null } satisfies TerminalServerMessage),
+          );
+          socket.close(1000, "terminal closed");
+        }
+      }
+      socketsBySession.delete(id);
+    }
+    await ctx.agent
+      .call("DELETE", `/terminal/sessions/${encodeURIComponent(id)}`)
+      .catch(() => undefined);
+  };
+
+  // 비밀번호 변경/계정 삭제/터미널 비활성화 시 세션 무효화 훅
+  ctx.closeTerminalsForAccount = async (accountId: number): Promise<void> => {
+    const ids = [...ctx.terminalSessions.entries()]
+      .filter(([, owner]) => owner.accountId === accountId)
+      .map(([id]) => id);
+    await Promise.all(ids.map((id) => closeSession(id)));
+  };
+  ctx.closeAllTerminals = async (): Promise<void> => {
+    await Promise.all([...ctx.terminalSessions.keys()].map((id) => closeSession(id)));
+  };
 
   const assertSessionOwner = (req: FastifyRequest): { id: string; username: string; cwd: string } => {
     const { id } = req.params as { id: string };
@@ -62,6 +97,9 @@ export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): v
       }
       if (!account.linux_username) {
         throw badRequest("연결된 리눅스 계정이 없어 터미널을 열 수 없습니다. 관리자에게 문의하세요.");
+      }
+      if (isReservedName(account.linux_username)) {
+        throw forbidden("시스템 계정으로는 터미널을 열 수 없습니다.");
       }
       const body = parseBody(terminalCreateSchema, req.body);
       // 파일 범위 jail 검증 (심볼릭 링크 탈출 포함). 존재하지 않는 하위 경로는
@@ -162,7 +200,15 @@ export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): v
           );
           if (closed) return;
           offset = result.next;
-          if (result.data) send({ type: "output", data: result.data });
+          if (result.data || (result.droppedBytes ?? 0) > 0) {
+            send({
+              type: "output",
+              data: result.data,
+              ...((result.droppedBytes ?? 0) > 0
+                ? { droppedBytes: result.droppedBytes }
+                : {}),
+            });
+          }
           if (!result.alive) {
             send({ type: "exit", code: result.exitCode ?? null });
             stop();
@@ -202,10 +248,24 @@ export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): v
       });
       readyTimer.unref?.();
 
-      // 입력 순서 보장: 메시지를 큐에 넣어 순차 처리한다.
+      // 입력 순서 보장: 메시지를 큐에 넣어 순차 처리한다. 큐 폭주는 상한으로 막는다.
       let queue: Promise<void> = Promise.resolve();
+      let queuedMessages = 0;
+      let queuedBytes = 0;
       socket.on("message", (raw: Buffer | ArrayBuffer | Buffer[]) => {
+        const rawBytes = Buffer.byteLength(raw.toString(), "utf8");
+        if (
+          queuedMessages >= WS_MAX_QUEUED_MESSAGES ||
+          queuedBytes + rawBytes > WS_MAX_QUEUED_BYTES
+        ) {
+          send({ type: "error", message: "터미널 입력이 너무 빠릅니다. 잠시 후 다시 시도해 주세요." });
+          return;
+        }
+        queuedMessages += 1;
+        queuedBytes += rawBytes;
         queue = queue.then(async () => {
+          queuedMessages -= 1;
+          queuedBytes -= rawBytes;
           if (closed) return;
           let message: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
           try {
@@ -282,24 +342,7 @@ export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): v
     { preHandler: requirePerm(ctx, "terminal.use") },
     async (req) => {
       const { id, cwd } = assertSessionOwner(req);
-      const result = await ctx.agent
-        .call("DELETE", `/terminal/sessions/${encodeURIComponent(id)}`)
-        .catch((err: unknown) => {
-          if (err instanceof ApiError && err.code === "AGENT_UNAVAILABLE") throw err;
-          return { ok: true };
-        });
-      ctx.terminalSessions.delete(id);
-      // 열린 WS에 종료를 알리고 닫는다.
-      const sockets = socketsBySession.get(id);
-      if (sockets) {
-        for (const socket of sockets) {
-          if (socket.readyState === socket.OPEN) {
-            socket.send(JSON.stringify({ type: "exit", code: null } satisfies TerminalServerMessage));
-            socket.close(1000, "terminal closed");
-          }
-        }
-        socketsBySession.delete(id);
-      }
+      await closeSession(id);
       auditLog(
         ctx,
         req,
@@ -307,7 +350,7 @@ export function registerTerminalRoutes(app: FastifyInstance, ctx: AppContext): v
         req.account?.linux_username ?? "",
         `cwd=${cwd || "."}`,
       );
-      return result;
+      return { ok: true };
     },
   );
 }

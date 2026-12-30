@@ -3,15 +3,30 @@ import { dirname } from "node:path";
 import bcrypt from "bcryptjs";
 import {
   homeDirFor,
+  isReservedName,
+  validatePassword,
+  validateServiceUnit,
   type LinuxGroup,
   type LinuxUser,
+  type ProcessInfo,
+  type ServiceInfo,
 } from "@sunset-linux/shared";
-import type { AgentBackend, CreateUserInput, PatchUserInput, TerminalUserInfo } from "./backend.js";
-import { badRequest, conflict, notFound } from "./errors.js";
+import type {
+  AgentBackend,
+  CreateUserInput,
+  PatchUserInput,
+  ServiceAction,
+  TerminalUserInfo,
+} from "./backend.js";
+import { badRequest, conflict, forbidden, notFound } from "./errors.js";
 
 interface StoredUser extends LinuxUser {
   /** 해시만 저장한다. 응답/로그에 절대 포함하지 않는다. */
   passwordHash: string | null;
+}
+
+interface StoredService extends ServiceInfo {
+  logs: string[];
 }
 
 interface StoredState {
@@ -19,6 +34,48 @@ interface StoredState {
   groups: LinuxGroup[];
   nextUid: number;
   nextGid: number;
+  services?: StoredService[];
+  processes?: ProcessInfo[];
+}
+
+function seedServices(): StoredService[] {
+  const make = (
+    unit: string,
+    description: string,
+    active: boolean,
+    enabled: boolean,
+  ): StoredService => ({
+    unit,
+    description,
+    activeState: active ? "active" : "inactive",
+    subState: active ? "running" : "dead",
+    enabled,
+    logs: [
+      `${unit}: 가상 서비스 로그입니다(mock 모드).`,
+      active ? `${unit}: Started ${description}.` : `${unit}: Stopped ${description}.`,
+    ],
+  });
+  return [
+    make("ssh.service", "OpenBSD Secure Shell server", true, true),
+    make("cron.service", "Regular background program processing daemon", true, true),
+    make("nginx.service", "A high performance web server", true, true),
+    make("postgresql.service", "PostgreSQL RDBMS", false, true),
+    make("docker.service", "Docker Application Container Engine", false, false),
+    make("redis-server.service", "Advanced key-value store", true, true),
+    make("sunset-linux-manager.service", "SUNSET Linux Manager server", true, true),
+    make("backup.timer.service", "Daily backup job", false, false),
+  ];
+}
+
+function seedProcesses(): ProcessInfo[] {
+  return [
+    { pid: 1, user: "root", cpuPercent: 0.1, memoryBytes: 12 * 1024 * 1024, command: "/sbin/init" },
+    { pid: 412, user: "root", cpuPercent: 0.4, memoryBytes: 28 * 1024 * 1024, command: "/usr/sbin/sshd -D" },
+    { pid: 918, user: "demo", cpuPercent: 2.3, memoryBytes: 180 * 1024 * 1024, command: "node apps/server/dist/index.js" },
+    { pid: 1024, user: "operator1", cpuPercent: 0.8, memoryBytes: 64 * 1024 * 1024, command: "-bash" },
+    { pid: 2048, user: "www-data", cpuPercent: 1.2, memoryBytes: 96 * 1024 * 1024, command: "nginx: worker process" },
+    { pid: 3072, user: "postgres", cpuPercent: 0.0, memoryBytes: 140 * 1024 * 1024, command: "postgres: checkpointer" },
+  ];
 }
 
 function seedState(): StoredState {
@@ -43,7 +100,14 @@ function seedState(): StoredState {
     { name: "viewer1", gid: 1002, members: ["viewer1"] },
     { name: "developers", gid: 1003, members: ["operator1"] },
   ];
-  return { users, groups, nextUid: 1003, nextGid: 1004 };
+  return {
+    users,
+    groups,
+    nextUid: 1003,
+    nextGid: 1004,
+    services: seedServices(),
+    processes: seedProcesses(),
+  };
 }
 
 function toPublicUser(user: StoredUser): LinuxUser {
@@ -66,6 +130,8 @@ export class MockBackend implements AgentBackend {
     this.bcryptRounds = bcryptRounds;
     if (existsSync(stateFile)) {
       const parsed = JSON.parse(readFileSync(stateFile, "utf8")) as StoredState;
+      if (!parsed.services) parsed.services = seedServices();
+      if (!parsed.processes) parsed.processes = seedProcesses();
       this.state = parsed;
     } else {
       this.state = seedState();
@@ -111,6 +177,10 @@ export class MockBackend implements AgentBackend {
   }
 
   async createUser(input: CreateUserInput): Promise<LinuxUser> {
+    if (input.password !== undefined) {
+      const problem = validatePassword(input.password);
+      if (problem) throw badRequest(problem);
+    }
     if (this.state.users.some((u) => u.username === input.username)) {
       throw conflict(`이미 존재하는 사용자입니다: ${input.username}`);
     }
@@ -147,14 +217,17 @@ export class MockBackend implements AgentBackend {
 
   async patchUser(name: string, patch: PatchUserInput): Promise<LinuxUser> {
     const user = this.findUser(name);
-    if (patch.shell !== undefined) user.shell = patch.shell;
-    if (patch.locked !== undefined) user.locked = patch.locked;
+    // 부분 적용 방지: 그룹 검증을 먼저 끝낸 뒤 적용한다.
     if (patch.groups !== undefined) {
       for (const groupName of patch.groups) {
         if (!this.state.groups.some((g) => g.name === groupName)) {
           throw badRequest(`존재하지 않는 그룹입니다: ${groupName}`);
         }
       }
+    }
+    if (patch.shell !== undefined) user.shell = patch.shell;
+    if (patch.locked !== undefined) user.locked = patch.locked;
+    if (patch.groups !== undefined) {
       user.groups = [...new Set([name, ...patch.groups])];
       this.syncMembership(name, user.groups);
     }
@@ -176,6 +249,8 @@ export class MockBackend implements AgentBackend {
   }
 
   async setPassword(name: string, password: string): Promise<void> {
+    const problem = validatePassword(password);
+    if (problem) throw badRequest(problem);
     const user = this.findUser(name);
     user.passwordHash = await bcrypt.hash(password, this.bcryptRounds);
     this.persist();
@@ -233,6 +308,84 @@ export class MockBackend implements AgentBackend {
   async terminalUser(username: string): Promise<TerminalUserInfo | null> {
     const user = this.state.users.find((u) => u.username === username);
     if (!user) return null;
-    return { username: user.username, shell: user.shell, home: user.home };
+    if (user.uid < 1000 || user.uid >= 65534 || isReservedName(username)) {
+      throw forbidden("시스템 계정으로는 터미널을 열 수 없습니다.");
+    }
+    if (user.locked) {
+      throw forbidden("잠긴 계정으로는 터미널을 열 수 없습니다.");
+    }
+    return {
+      username: user.username,
+      shell: user.shell,
+      home: user.home,
+      uid: user.uid,
+      gid: user.gid,
+      locked: false,
+    };
+  }
+
+  // ---- 가상 서비스 ----
+  private services(): StoredService[] {
+    if (!this.state.services) this.state.services = seedServices();
+    return this.state.services;
+  }
+
+  async listServices(): Promise<ServiceInfo[]> {
+    return this.services().map(({ logs: _logs, ...rest }) => ({ ...rest }));
+  }
+
+  async serviceAction(unit: string, action: ServiceAction): Promise<ServiceInfo> {
+    const problem = validateServiceUnit(unit);
+    if (problem) throw badRequest(problem);
+    const normalized = unit.includes(".") ? unit : `${unit}.service`;
+    const service = this.services().find((s) => s.unit === normalized);
+    if (!service) throw notFound(`서비스 '${normalized}'을(를) 찾을 수 없습니다.`);
+    const at = new Date().toISOString();
+    if (action === "stop") {
+      service.activeState = "inactive";
+      service.subState = "dead";
+      service.logs.push(`${at} ${normalized}: Stopped ${service.description}.`);
+    } else {
+      service.activeState = "active";
+      service.subState = "running";
+      service.logs.push(
+        `${at} ${normalized}: ${action === "restart" ? "Restarted" : "Started"} ${service.description}.`,
+      );
+    }
+    service.logs = service.logs.slice(-200);
+    this.persist();
+    const { logs: _logs, ...rest } = service;
+    return { ...rest };
+  }
+
+  async serviceLogs(unit: string, lines: number): Promise<string[]> {
+    const problem = validateServiceUnit(unit);
+    if (problem) throw badRequest(problem);
+    const normalized = unit.includes(".") ? unit : `${unit}.service`;
+    const service = this.services().find((s) => s.unit === normalized);
+    if (!service) throw notFound(`서비스 '${normalized}'을(를) 찾을 수 없습니다.`);
+    const clamped = Math.min(1000, Math.max(1, Math.floor(lines) || 200));
+    return service.logs.slice(-clamped);
+  }
+
+  // ---- 가상 프로세스 ----
+  private processes(): ProcessInfo[] {
+    if (!this.state.processes) this.state.processes = seedProcesses();
+    return this.state.processes;
+  }
+
+  async listProcesses(): Promise<ProcessInfo[]> {
+    return this.processes().map((proc) => ({ ...proc }));
+  }
+
+  async killProcess(pid: number): Promise<void> {
+    if (!Number.isInteger(pid) || pid <= 1) {
+      throw badRequest("프로세스 번호가 올바르지 않습니다.");
+    }
+    const processes = this.processes();
+    const index = processes.findIndex((proc) => proc.pid === pid);
+    if (index === -1) throw notFound(`프로세스 ${pid}을(를) 찾을 수 없습니다.`);
+    processes.splice(index, 1);
+    this.persist();
   }
 }

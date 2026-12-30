@@ -1,5 +1,13 @@
 # Kubernetes에서는 에이전트를 사이드카(데모 모드)로 붙입니다.
 # 실제 노드 계정 관리는 호스트 systemd 에이전트를 쓰세요(docs/deployment.md).
+#
+# 보안 전제:
+# - SEED_DEMO=0 을 명시합니다. 데모 계정은 이 매니페스트로 생기지 않습니다.
+# - ADMIN_PASSWORD/AGENT_TOKEN은 Secret(slm-secrets)에서만 주입합니다.
+#   기본값은 없습니다. Secret 생성 방법은 docs/deployment.md 참고.
+# - agent/server 데이터 볼륨(PVC)을 분리합니다. 공유는 소켓 emptyDir뿐입니다.
+# - 이미지 태그 정책: 운영에서는 latest를 쓰지 말고 버전 태그 또는
+#   다이제스트(@sha256:...)로 고정하세요. kustomization.yaml의 images로 교체합니다.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,48 +15,103 @@ metadata:
   namespace: sunset-linux-manager
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels: { app: sunset-linux-manager }
   template:
     metadata:
       labels: { app: sunset-linux-manager }
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: agent
-          image: sunset-linux-manager/agent:latest
+          image: sunset-linux-manager/agent:1.0.0
+          imagePullPolicy: IfNotPresent
           env:
             - { name: AGENT_MODE, value: mock }
+            - { name: AGENT_SOCKET, value: /run/slm/agent.sock }
+            - { name: AGENT_STATE_FILE, value: /data/agent-state.json }
             - name: AGENT_TOKEN
               valueFrom: { secretKeyRef: { name: slm-secrets, key: agent-token } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
           volumeMounts:
-            - { name: data, mountPath: /data }
+            - { name: agent-data, mountPath: /data }
             - { name: run, mountPath: /run/slm }
+            - { name: tmp, mountPath: /tmp }
+            - { name: home, mountPath: /home }
+          readinessProbe:
+            exec: { command: ["test", "-S", "/run/slm/agent.sock"] }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec: { command: ["test", "-S", "/run/slm/agent.sock"] }
+            initialDelaySeconds: 20
+            periodSeconds: 20
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
             capabilities: { drop: [ALL] }
+            seccompProfile:
+              type: RuntimeDefault
         - name: server
-          image: sunset-linux-manager/server:latest
+          image: sunset-linux-manager/server:1.0.0
+          imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3300 }]
           env:
+            - { name: SERVER_HOST, value: "0.0.0.0" }
+            - { name: SERVER_PORT, value: "3300" }
+            - { name: DATA_DIR, value: /data }
+            - { name: FILES_ROOT, value: /data/files }
+            - { name: AGENT_SOCKET, value: /run/slm/agent.sock }
+            # 데모 계정 비활성 명시. 1로 바꾸지 마세요(운영 클러스터 기준).
+            - { name: SEED_DEMO, value: "0" }
             - name: AGENT_TOKEN
               valueFrom: { secretKeyRef: { name: slm-secrets, key: agent-token } }
             - name: ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: slm-secrets, key: admin-password } }
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: "2", memory: 1Gi }
           volumeMounts:
-            - { name: data, mountPath: /data }
+            - { name: server-data, mountPath: /data }
             - { name: run, mountPath: /run/slm }
+            - { name: tmp, mountPath: /tmp }
           readinessProbe:
             httpGet: { path: /api/health, port: 3300 }
             initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/health, port: 3300 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
             capabilities: { drop: [ALL] }
+            seccompProfile:
+              type: RuntimeDefault
       volumes:
-        - name: data
-          persistentVolumeClaim: { claimName: slm-data }
+        - name: server-data
+          persistentVolumeClaim: { claimName: slm-server-data }
+        - name: agent-data
+          persistentVolumeClaim: { claimName: slm-agent-data }
         - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: home
           emptyDir: {}

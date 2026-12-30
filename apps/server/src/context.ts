@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { AuditAction } from "@sunset-linux/shared";
 import type { AgentClient } from "./agent-client.js";
 import type { ServerConfig } from "./config.js";
 import type { AccountRow, Db } from "./db.js";
@@ -20,6 +21,13 @@ export interface AppContext {
   agent: AgentClient;
   /** 터미널 세션 소유자 매핑 (세션 id -> 소유 정보). 다른 사용자의 세션 접근 차단용. */
   terminalSessions: Map<string, TerminalSessionOwner>;
+  /**
+   * 계정의 터미널 세션을 모두 종료한다(routes-terminal이 등록).
+   * 비밀번호 변경/계정 삭제/역할 변경 시 세션 무효화와 함께 호출된다.
+   */
+  closeTerminalsForAccount?: (accountId: number) => Promise<void>;
+  /** 모든 터미널 세션을 종료한다(설정에서 터미널을 끌 때). */
+  closeAllTerminals?: () => Promise<void>;
 }
 
 declare module "fastify" {
@@ -47,7 +55,7 @@ export function scopeRootForOwner(ctx: AppContext, owner: string): string {
 export function auditLog(
   ctx: AppContext,
   req: FastifyRequest,
-  action: string,
+  action: AuditAction,
   target: string,
   detail = "",
 ): void {

@@ -1,30 +1,40 @@
 # SUNSET Linux Manager 콘솔+API (비특권 전용 계정으로만 실행)
 FROM docker.io/library/node:24-alpine AS build
 WORKDIR /app
+# 의존성 레이어: 워크스페이스 매니페스트만 먼저 복사합니다.
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
 COPY apps/agent/package.json apps/agent/
 COPY apps/console/package.json apps/console/
 COPY packages/shared/package.json packages/shared/
 RUN npm ci --no-audit --no-fund
+# 소스는 빌드에 필요한 워크스페이스만 복사합니다.
 COPY packages/shared packages/shared
 COPY apps/server apps/server
 COPY apps/console apps/console
 RUN npm run build -w @sunset-linux/shared \
  && npm run build -w @sunset-linux/server \
- && npm run build -w @sunset-linux/console \
- && npm prune --omit=dev --no-audit --no-fund || true
+ && npm run build -w @sunset-linux/console
+# prune 실패를 숨기지 않습니다. 실패하면 이미지 빌드 자체가 실패합니다.
+RUN npm prune --omit=dev --no-audit --no-fund
 
 FROM docker.io/library/node:24-alpine
+LABEL org.opencontainers.image.title="SUNSET Linux Manager server" \
+      org.opencontainers.image.licenses="Apache-2.0"
 RUN apk add --no-cache wget tini \
  && mkdir -p /data/files /run/slm && chown -R node:node /data /run/slm
 WORKDIR /app
-ENV NODE_ENV=production SERVER_PORT=3300 DATA_DIR=/data FILES_ROOT=/data/files \
-    AGENT_SOCKET=/run/slm/agent.sock CONSOLE_DIST=/app/apps/console/dist
+ENV NODE_ENV=production SERVER_HOST=0.0.0.0 SERVER_PORT=3300 DATA_DIR=/data \
+    FILES_ROOT=/data/files AGENT_SOCKET=/run/slm/agent.sock \
+    CONSOLE_DIST=/app/apps/console/dist SEED_DEMO=0
+# 런타임에는 빌드 결과(dist)와 매니페스트만 넣습니다. 소스(.ts)는 넣지 않습니다.
+# ADMIN_PASSWORD/AGENT_TOKEN 기본값은 이미지에 없습니다. 실행 시 주입하세요.
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
-COPY --from=build --chown=node:node /app/packages/shared ./packages/shared
-COPY --from=build --chown=node:node /app/apps/server ./apps/server
+COPY --from=build --chown=node:node /app/packages/shared/package.json ./packages/shared/package.json
+COPY --from=build --chown=node:node /app/packages/shared/dist ./packages/shared/dist
+COPY --from=build --chown=node:node /app/apps/server/package.json ./apps/server/package.json
+COPY --from=build --chown=node:node /app/apps/server/dist ./apps/server/dist
 COPY --from=build --chown=node:node /app/apps/console/dist ./apps/console/dist
 USER node
 EXPOSE 3300

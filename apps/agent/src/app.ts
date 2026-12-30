@@ -1,13 +1,18 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { chmodSync, existsSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { connect as netConnect } from "node:net";
+import { dirname } from "node:path";
 import { hostname, loadavg, totalmem, freemem, uptime } from "node:os";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import {
   ALLOWED_SHELLS,
+  isReservedName,
   LINUX_NAME_PATTERN,
   isAllowedShell,
   validateLinuxName,
+  validatePassword,
+  validateServiceUnit,
 } from "@sunset-linux/shared";
 import type { AgentBackend } from "./backend.js";
 import { AgentError, badRequest, notFound } from "./errors.js";
@@ -29,9 +34,17 @@ const nameRefSchema = z
   .string()
   .regex(LINUX_NAME_PATTERN, "이름 형식이 올바르지 않습니다.");
 
+// 개행 주입(chpasswd 두 줄 입력) 등 제어문자와 bcrypt 72바이트 초과를 거부한다.
+const linuxPasswordField = z
+  .string()
+  .max(256)
+  .refine((value) => validatePassword(value) === null, {
+    message: "비밀번호 정책에 맞지 않습니다(8자 이상, 제어문자 불가, UTF-8 72바이트 이하).",
+  });
+
 const createUserSchema = z.object({
   username: z.string(),
-  password: z.string().min(8, "비밀번호는 8자 이상이어야 합니다.").max(256).optional(),
+  password: linuxPasswordField.optional(),
   shell: z.enum(ALLOWED_SHELLS).default("/bin/bash"),
   groups: z.array(nameRefSchema).max(64).default([]),
 });
@@ -43,7 +56,7 @@ const patchUserSchema = z.object({
 });
 
 const passwordSchema = z.object({
-  password: z.string().min(8, "비밀번호는 8자 이상이어야 합니다.").max(256),
+  password: linuxPasswordField,
 });
 
 const createGroupSchema = z.object({ name: z.string() });
@@ -114,6 +127,12 @@ function assertNameRef(name: string): void {
   if (!LINUX_NAME_PATTERN.test(name)) throw badRequest("이름 형식이 올바르지 않습니다.");
 }
 
+/** 기존 사용자 대상 작업은 시스템/예약 계정(root 등)을 건드릴 수 없다. */
+function assertManageableUserRef(name: string): void {
+  assertNameRef(name);
+  if (isReservedName(name)) throw badRequest("시스템 계정은 관리 대상이 아닙니다.");
+}
+
 export interface AgentHandle {
   server: Server;
   terminals: TerminalManager;
@@ -170,7 +189,7 @@ export function createAgent(options: AgentOptions): AgentHandle {
       }
       const name = segments[1];
       if (name !== undefined) {
-        assertNameRef(name);
+        assertManageableUserRef(name);
         if (method === "PATCH" && segments.length === 2) {
           const body = parseBody(patchUserSchema, await readJsonBody(req));
           sendJson(res, 200, { user: await backend.patchUser(name, body) });
@@ -212,20 +231,100 @@ export function createAgent(options: AgentOptions): AgentHandle {
         }
         if (method === "POST" && segments.length === 3 && segments[2] === "members") {
           const body = parseBody(memberSchema, await readJsonBody(req));
+          assertManageableUserRef(body.username);
           sendJson(res, 200, { group: await backend.addMember(name, body.username) });
           return;
         }
         if (method === "DELETE" && segments.length === 4 && segments[2] === "members") {
-          assertNameRef(segments[3]);
+          assertManageableUserRef(segments[3]);
           sendJson(res, 200, { group: await backend.removeMember(name, segments[3]) });
           return;
         }
       }
     }
 
+    if (segments[0] === "services") {
+      if (method === "GET" && segments.length === 1) {
+        const q = (url.searchParams.get("q") ?? "").toLowerCase();
+        const page = Math.max(1, Math.floor(Number(url.searchParams.get("page") ?? 1)) || 1);
+        const pageSize = Math.min(
+          200,
+          Math.max(1, Math.floor(Number(url.searchParams.get("pageSize") ?? 50)) || 50),
+        );
+        const all = await backend.listServices();
+        const filtered = q
+          ? all.filter(
+              (service) =>
+                service.unit.toLowerCase().includes(q) ||
+                service.description.toLowerCase().includes(q),
+            )
+          : all;
+        sendJson(res, 200, {
+          total: filtered.length,
+          items: filtered.slice((page - 1) * pageSize, page * pageSize),
+        });
+        return;
+      }
+      const unit = segments[1];
+      if (unit !== undefined) {
+        const problem = validateServiceUnit(unit);
+        if (problem) throw badRequest(problem);
+        if (
+          method === "POST" &&
+          segments.length === 3 &&
+          (segments[2] === "start" || segments[2] === "stop" || segments[2] === "restart")
+        ) {
+          await readJsonBody(req).catch(() => ({}));
+          const service = await backend.serviceAction(unit, segments[2]);
+          sendJson(res, 200, { service });
+          return;
+        }
+        if (method === "GET" && segments.length === 3 && segments[2] === "logs") {
+          const linesRaw = Number(url.searchParams.get("lines") ?? 200);
+          const lines = Number.isFinite(linesRaw)
+            ? Math.min(1000, Math.max(1, Math.floor(linesRaw)))
+            : 200;
+          const logLines = await backend.serviceLogs(unit, lines);
+          sendJson(res, 200, { unit, lines: logLines, text: logLines.join("\n") });
+          return;
+        }
+      }
+    }
+
+    if (segments[0] === "processes") {
+      if (method === "GET" && segments.length === 1) {
+        const q = (url.searchParams.get("q") ?? "").toLowerCase();
+        const sort = url.searchParams.get("sort") ?? "cpu";
+        const all = await backend.listProcesses();
+        const filtered = q
+          ? all.filter(
+              (proc) =>
+                proc.command.toLowerCase().includes(q) ||
+                proc.user.toLowerCase().includes(q) ||
+                String(proc.pid) === q,
+            )
+          : all;
+        const sorted = [...filtered].sort((a, b) => {
+          if (sort === "memory") return b.memoryBytes - a.memoryBytes;
+          if (sort === "pid") return a.pid - b.pid;
+          return b.cpuPercent - a.cpuPercent;
+        });
+        sendJson(res, 200, { total: sorted.length, items: sorted });
+        return;
+      }
+      if (method === "DELETE" && segments.length === 2) {
+        const pid = Number(segments[1]);
+        if (!Number.isInteger(pid) || pid <= 1) throw badRequest("프로세스 번호가 올바르지 않습니다.");
+        await backend.killProcess(pid);
+        sendJson(res, 200, { ok: true, pid });
+        return;
+      }
+    }
+
     if (segments[0] === "terminal" && segments[1] === "sessions") {
       if (method === "POST" && segments.length === 2) {
         const body = parseBody(terminalCreateSchema, await readJsonBody(req));
+        assertManageableUserRef(body.username);
         const user = await backend.terminalUser(body.username);
         if (!user) throw notFound(`리눅스 사용자 '${body.username}'을(를) 찾을 수 없습니다.`);
         sendJson(
@@ -282,7 +381,10 @@ export function createAgent(options: AgentOptions): AgentHandle {
       })
       .finally(() => {
         // 본문(비밀번호 등)은 절대 로그에 남기지 않는다. 메서드/경로/상태만 기록한다.
-        const pathname = (req.url ?? "/").split("?")[0];
+        // 터미널 출력 폴링과 헬스 체크는 로그를 남기지 않는다(폴링 폭주 방지).
+        const pathname = (req.url ?? "/").split("?")[0] ?? "";
+        if (pathname === "/health") return;
+        if (/^\/terminal\/sessions\/[^/]+\/output$/.test(pathname)) return;
         log(`[agent] ${req.method ?? "?"} ${pathname} ${res.statusCode} ${Date.now() - startedAt}ms`);
       });
   });
@@ -296,6 +398,47 @@ export function createAgent(options: AgentOptions): AgentHandle {
         server.close(() => resolve());
       }),
   };
+}
+
+/** 소켓이 이미 살아 있으면 선점으로 보고 거부하고, 죽은 소켓 파일만 정리한다. */
+async function socketIsAlive(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = netConnect(socketPath);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve(false);
+    }, 500);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+}
+
+async function prepareSocketPath(socketPath: string): Promise<void> {
+  const parent = dirname(socketPath);
+  if (!existsSync(parent)) {
+    // 전용 디렉터리를 새로 만들 때는 소유자/그룹만 접근하게 한다.
+    mkdirSync(parent, { recursive: true, mode: 0o750 });
+  }
+  if (!existsSync(socketPath)) return;
+  const info = lstatSync(socketPath);
+  if (!info.isSocket()) {
+    throw new Error(
+      `에이전트 소켓 경로에 소켓이 아닌 파일이 있어 기동을 거부합니다: ${socketPath}`,
+    );
+  }
+  if (await socketIsAlive(socketPath)) {
+    throw new Error(
+      `에이전트 소켓이 이미 사용 중입니다(다른 에이전트가 실행 중일 수 있습니다): ${socketPath}`,
+    );
+  }
+  unlinkSync(socketPath);
 }
 
 export interface ListenOptions {
@@ -312,11 +455,16 @@ export async function listenAgent(
   let tcpServer: Server | undefined;
 
   if (options.socketPath) {
-    if (existsSync(options.socketPath)) unlinkSync(options.socketPath);
-    await new Promise<void>((resolve, reject) => {
-      handle.server.once("error", reject);
-      handle.server.listen(options.socketPath, () => resolve());
-    });
+    await prepareSocketPath(options.socketPath);
+    const previousUmask = process.umask(0o117);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        handle.server.once("error", reject);
+        handle.server.listen(options.socketPath, () => resolve());
+      });
+    } finally {
+      process.umask(previousUmask);
+    }
     try {
       chmodSync(options.socketPath, 0o660);
     } catch {

@@ -1,0 +1,3 @@
+[Volume]
+# 서버 전용 볼륨입니다. 에이전트 상태와 분리되어 있습니다.
+VolumeName=sunset-linux-manager-server-data

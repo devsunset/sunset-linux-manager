@@ -91,6 +91,7 @@ beforeAll(async () => {
     env: {
       ...process.env,
       AGENT_MODE: "mock",
+      AGENT_ALLOW_ROOT: "1",
       AGENT_TOKEN,
       AGENT_SOCKET: join(workDir, "agent.sock"),
       AGENT_TCP_PORT: String(agentPort),
@@ -307,7 +308,10 @@ describe("파일 CRUD/검색/정렬/페이지", () => {
       url: `/api/files/download?path=${encodeURIComponent("작업폴더")}`,
       headers: op,
     });
-    expect(folderDownload.statusCode).toBe(400);
+    // 폴더 다운로드는 zip 스트림으로 내려온다.
+    expect(folderDownload.statusCode).toBe(200);
+    expect(folderDownload.headers["content-type"]).toContain("application/zip");
+    expect(folderDownload.rawPayload.subarray(0, 2).toString()).toBe("PK");
 
     const del = await built.app.inject({
       method: "DELETE",
@@ -508,7 +512,11 @@ describe("리눅스 사용자/그룹 (에이전트 경유)", () => {
     expect(json.counts.linuxUsers).toBeGreaterThanOrEqual(3);
     expect(json.system.hostname).toBeTruthy();
     expect(json.system.disk.total).toBeGreaterThan(0);
-    expect(Array.isArray(json.recentAudit)).toBe(true);
+    expect(json.system.disk.path).toBeUndefined();
+    // viewer는 audit.read/files.share가 없어 감사/공유 카운트가 노출되지 않는다.
+    expect(json.recentAudit).toBeUndefined();
+    expect(json.counts.auditToday).toBeUndefined();
+    expect(json.counts.shares).toBeUndefined();
   });
 });
 
@@ -866,7 +874,7 @@ describe("계정 관리/감사", () => {
         displayName: "데이브",
         password: "dave-pass-1234",
         role: "viewer",
-        linuxUsername: "viewer1",
+        linuxUsername: "dave1",
       },
     });
     expect(create.statusCode).toBe(201);

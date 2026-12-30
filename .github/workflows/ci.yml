@@ -3,6 +3,14 @@ on:
   push:
     branches: [main]
   pull_request:
+# 최소 권한: 저장소 읽기만 허용합니다.
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+# 액션 고정 정책: SHA 고정이 원칙이나, 이 환경에서 SHA를 검증할 수 없어
+# 메이저 태그를 사용합니다. Dependabot 등으로 SHA 고정 전환 시 이 주석을 지우세요.
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -13,22 +21,29 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: npm audit (운영 의존성, high 이상 실패)
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run build
       - name: secret scan
         run: bash scripts/secret-scan.sh
-      - name: license check
+      - name: license check (누락 시 실패)
         run: node scripts/check-licenses.mjs
   shellcheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ludeeus/action-shellcheck@master
-        with:
-          scandir: .
-          severity: warning
+      - name: install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: shellcheck (경고 0건 기준)
+        run: |
+          shellcheck --severity=warning \
+            full-setup.sh \
+            deploy/systemd/install-agent.sh \
+            scripts/secret-scan.sh \
+            scripts/smoke-test.sh
   container:
     runs-on: ubuntu-latest
     steps:
@@ -37,15 +52,47 @@ jobs:
         run: docker build -f deploy/container/Containerfile.server -t sunset-linux-manager/server:ci .
       - name: build agent image
         run: docker build -f deploy/container/Containerfile.agent -t sunset-linux-manager/agent:ci .
-      - name: smoke test stack
+      - name: "smoke test stack (운영 전제: 데모 계정 없음)"
+        env:
+          COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
+          BIND_HOST: 127.0.0.1
+          CONSOLE_PORT: "3300"
+          SEED_DEMO: "0"
         run: |
-          AGENT_TOKEN=ci-agent-token ADMIN_PASSWORD='admin1234!' docker compose -f deploy/podman/compose.yaml up -d --build
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3300/api/health; then break; fi
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
+          docker compose -f deploy/podman/compose.yaml up -d --build
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
             sleep 3
           done
-          curl -fsS http://127.0.0.1:3300/api/health
-          curl -fsS -c /tmp/cookies.txt -H 'content-type: application/json' \
-            -d '{"username":"admin","password":"admin1234!"}' http://127.0.0.1:3300/api/auth/login
-          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:3300/api/dashboard
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+      - name: "smoke test stack (데모 opt-in: 역할별 차단)"
+        env:
+          COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
+          BIND_HOST: 127.0.0.1
+          CONSOLE_PORT: "3300"
+          SEED_DEMO: "1"
+        run: |
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
           docker compose -f deploy/podman/compose.yaml down -v
+          docker compose -f deploy/podman/compose.yaml up -d
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            sleep 3
+          done
+          SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+      - name: cleanup stack
+        if: always()
+        env:
+          COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
+          AGENT_TOKEN: cleanup
+          ADMIN_PASSWORD: cleanup
+        run: |
+          docker compose -f deploy/podman/compose.yaml logs --tail 80 || true
+          docker compose -f deploy/podman/compose.yaml down -v --remove-orphans || true
