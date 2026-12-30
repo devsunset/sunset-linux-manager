@@ -14,15 +14,10 @@ FROM docker.io/library/node:24-alpine AS console
 WORKDIR /app
 # 의존성 레이어: 워크스페이스 매니페스트만 먼저 복사합니다.
 COPY package.json package-lock.json ./
-COPY apps/server/package.json apps/server/
-COPY apps/agent/package.json apps/agent/
 COPY apps/console/package.json apps/console/
-COPY packages/shared/package.json packages/shared/
 RUN npm ci --no-audit --no-fund
-COPY packages/shared packages/shared
 COPY apps/console apps/console
-RUN npm run build -w @sunset-linux/shared \
- && npm run build -w @sunset-linux/console
+RUN npm run build -w @sunset-linux/console
 
 # --- Go 바이너리 빌드 ----------------------------------------------------------
 FROM docker.io/library/golang:1.24-alpine AS build

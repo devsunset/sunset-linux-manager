@@ -92,10 +92,6 @@ if [ "$SKIP_CONSOLE" -eq 0 ]; then
     log "의존성을 설치합니다(npm ci)..."
     npm ci --no-audit --no-fund
   fi
-  # 콘솔이 타입/값을 가져오는 공용 패키지가 있으면 먼저 빌드합니다.
-  if [ -f packages/shared/package.json ]; then
-    npm run build -w @sunset-linux/shared
-  fi
   log "콘솔을 빌드합니다..."
   npm run build -w @sunset-linux/console
   [ -f apps/console/dist/index.html ] || die "콘솔 빌드 결과(apps/console/dist/index.html)가 없습니다."

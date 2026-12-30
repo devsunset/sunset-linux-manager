@@ -99,7 +99,7 @@ func newFakeAgent() *fakeAgent {
 		processes: []*fakeProcess{
 			{1, "root", 0.1, 12 << 20, "/sbin/init"},
 			{412, "root", 0.4, 28 << 20, "/usr/sbin/sshd -D"},
-			{918, "demo", 2.3, 180 << 20, "node apps/server/dist/index.js"},
+			{918, "demo", 2.3, 180 << 20, "sunset-linux-manager serve"},
 			{1024, "operator1", 0.8, 64 << 20, "-bash"},
 			{2048, "www-data", 1.2, 96 << 20, "nginx: worker process"},
 			{3072, "postgres", 0.0, 140 << 20, "postgres: checkpointer"},

@@ -53,7 +53,6 @@ jobs:
       - run: npm test --workspaces --if-present
       - name: 콘솔 빌드
         run: |
-          npm run build -w @sunset-linux/shared --if-present
           npm run build -w @sunset-linux/console
       - name: npm 의존성 라이선스 검사 (누락 시 실패)
         run: node scripts/check-licenses.mjs

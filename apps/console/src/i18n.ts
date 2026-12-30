@@ -1,4 +1,20 @@
-import type { AuditAction } from "@sunset-linux/shared";
+/** 감사 액션 이름. 서버(Go)의 감사 기록 액션과 동기화합니다. */
+export type AuditAction =
+  | "auth.login" | "auth.login_failed" | "auth.logout" | "auth.password_change"
+  | "auth.totp_setup" | "auth.totp_enable" | "auth.totp_disable"
+  | "auth.sessions_revoke"
+  | "accounts.create" | "accounts.update" | "accounts.delete"
+  | "files.write" | "files.mkdir" | "files.rename" | "files.move" | "files.copy"
+  | "files.delete" | "files.upload" | "files.bulk_delete" | "files.bulk_move"
+  | "files.bulk_copy" | "files.zip" | "files.unzip" | "files.chmod"
+  | "trash.restore" | "trash.delete" | "trash.empty"
+  | "shares.create" | "shares.delete" | "shares.download"
+  | "linux_users.create" | "linux_users.update" | "linux_users.delete" | "linux_users.password"
+  | "linux_groups.create" | "linux_groups.delete"
+  | "linux_groups.member_add" | "linux_groups.member_remove"
+  | "terminal.open" | "terminal.close" | "settings.update"
+  | "services.start" | "services.stop" | "services.restart"
+  | "processes.kill" | "audit.export";
 
 export type Lang = "ko" | "en";
 

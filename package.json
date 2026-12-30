@@ -4,15 +4,17 @@
   "private": true,
   "license": "Apache-2.0",
   "description": "SUNSET Linux Manager - secure web console for Linux files, accounts, groups and terminal",
-  "engines": { "node": ">=24" },
-  "workspaces": ["apps/*", "packages/*"],
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "apps/console"
+  ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "lint": "npm run lint --workspaces --if-present",
-    "dev:server": "npm run dev -w @sunset-linux/server",
-    "dev:agent": "npm run dev -w @sunset-linux/agent",
+    "build": "npm run build -w @sunset-linux/console",
+    "typecheck": "npm run typecheck -w @sunset-linux/console",
+    "lint": "npm run lint -w @sunset-linux/console",
+    "test": "npm run test -w @sunset-linux/console",
     "dev:console": "npm run dev -w @sunset-linux/console"
   }
 }
