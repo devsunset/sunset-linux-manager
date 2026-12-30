@@ -190,7 +190,7 @@ describe("mock 터미널 격리", () => {
       await call("POST", `/terminal/sessions/${demoId}/input`, {
         data: "pwd; echo TOKEN=[$AGENT_TOKEN]; echo HOME=$HOME\n",
       });
-      const demoOut = await waitOutput(demoId, "HOME=");
+      const demoOut = await waitOutput(demoId, "TOKEN=[]");
       expect(demoOut).toContain("terminal-home/demo");
       expect(demoOut).toContain("TOKEN=[]");
       await call("POST", `/terminal/sessions/${operatorId}/input`, { data: "pwd\n" });
