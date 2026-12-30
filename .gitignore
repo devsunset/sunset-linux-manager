@@ -14,7 +14,7 @@ data/
 coverage/
 .DS_Store
 apps/console/dist/
-# 로컬 실행(full-setup --local) 로그·pid
+# 로컬 실행(install --local) 로그·pid
 .slmtmp/
 
 # 설치 폴더가 저장소 루트인 경우의 산출물 (실행 경로 설치)

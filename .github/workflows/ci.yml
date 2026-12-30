@@ -142,11 +142,11 @@ jobs:
             > "$WORK/http.log" 2>&1 &
           echo $! > "$WORK/http.pid"
           sleep 2
-          cp full-setup.sh "$WORK/empty folder/full-setup.sh"
+          cp install.sh "$WORK/empty folder/install.sh"
           cd "$WORK/empty folder"
           SLM_RELEASE_BASE_URL="http://127.0.0.1:18766" \
           SLM_RELEASE_API_URL="http://127.0.0.1:18766/latest.json" \
-            bash full-setup.sh --local --port 3301 > "$WORK/setup.log" 2>&1
+            bash install.sh --local --port 3301 > "$WORK/setup.log" 2>&1
           cat "$WORK/setup.log"
           test -x ./sunset-linux-manager
           test -x ./start.sh && test -x ./stop.sh
@@ -169,10 +169,10 @@ jobs:
         run: |
           WORK="$(mktemp -d)"
           mkdir -p "$WORK/src folder"
-          cp full-setup.sh "$WORK/src folder/full-setup.sh"
+          cp install.sh "$WORK/src folder/install.sh"
           cd "$WORK/src folder"
           SLM_SOURCE_REPO_URL="$GITHUB_WORKSPACE" \
-            bash full-setup.sh --from-source --local --port 3303
+            bash install.sh --from-source --local --port 3303
           test -x ./sunset-linux-manager
           curl -fsS http://127.0.0.1:3303/api/health >/dev/null
           ./stop.sh
@@ -237,23 +237,23 @@ jobs:
       - name: shellcheck (경고 0건 기준)
         run: |
           shellcheck --severity=warning \
-            full-setup.sh \
+            install.sh \
             deploy/systemd/install-agent.sh \
             scripts/build.sh \
-            scripts/install.sh \
+            scripts/host-install.sh \
             scripts/uninstall.sh \
             scripts/check-unit-sync.sh \
             scripts/check-go-licenses.sh \
             scripts/secret-scan.sh \
             scripts/smoke-test.sh
-      - name: systemd 유닛 동기화 (deploy/systemd == install.sh 내장본)
+      - name: systemd 유닛 동기화 (deploy/systemd == host-install.sh 내장본)
         run: bash scripts/check-unit-sync.sh
       - name: 설치·제거 스모크 (실행 폴더 설치, 공백 경로, 멱등·비밀값 보존)
         run: |
           WORK="$(mktemp -d)"
           printf '#!/bin/sh\necho dummy\n' > "$WORK/sunset-linux-manager"
           chmod 0755 "$WORK/sunset-linux-manager"
-          SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/install.sh \
+          SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/host-install.sh \
             --binary "$WORK/sunset-linux-manager" > "$WORK/install1.log"
           test "$(stat -c %a "$WORK/pre fix/config/server.env")" = "600"
           test "$(stat -c %a "$WORK/pre fix/config/agent.env")" = "600"
@@ -266,7 +266,7 @@ jobs:
             "$WORK/pre fix/systemd/sunset-linux-manager-server.service"
           TOKEN1="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/pre fix/config/agent.env")"
           echo keepme > "$WORK/pre fix/data/server/keep.txt"
-          SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/install.sh \
+          SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/host-install.sh \
             --binary "$WORK/sunset-linux-manager" > "$WORK/install2.log"
           TOKEN2="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/pre fix/config/agent.env")"
           test "$TOKEN1" = "$TOKEN2"
@@ -297,15 +297,15 @@ jobs:
           export SLM_RELEASE_BASE_URL="http://127.0.0.1:18765"
           export SLM_RELEASE_API_URL="http://127.0.0.1:18765/latest.json"
           # 최신 릴리스 조회 + 다운로드 + 체크섬 검증
-          bash scripts/install.sh --download-only --out "$WORK/out"
+          bash scripts/host-install.sh --download-only --out "$WORK/out"
           test -x "$WORK/out/sunset-linux-manager"
           "$WORK/out/sunset-linux-manager" | grep -q 'v9.9.9'
           # 버전 고정 다운로드
-          bash scripts/install.sh --download-only --out "$WORK/out2" --version 9.9.9
+          bash scripts/host-install.sh --download-only --out "$WORK/out2" --version 9.9.9
           test -x "$WORK/out2/sunset-linux-manager-v9.9.9-linux-amd64"
           # 체크섬 불일치 시 거부
           printf 'tampered' >> "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
-          if bash scripts/install.sh --download-only --out "$WORK/out3" --version v9.9.9; then
+          if bash scripts/host-install.sh --download-only --out "$WORK/out3" --version v9.9.9; then
             echo "체크섬 불일치인데 다운로드가 통과했습니다." >&2; exit 1
           fi
           kill "$(cat "$WORK/http.pid")" || true

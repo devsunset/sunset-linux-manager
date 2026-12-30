@@ -90,7 +90,7 @@
 
 | 스크립트 | 역할 | 필요한 것 |
 |---|---|---|
-| **설치 스크립트** `full-setup.sh` | 파일 하나만 내려받아 실행하면 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고 기동 | 없음 (curl/wget만) |
+| **설치 스크립트** `install.sh` | 파일 하나만 내려받아 실행하면 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고 기동 | 없음 (curl/wget만) |
 | **빌드 스크립트** `scripts/build.sh` | 소스에서 바이너리 파일만 생성. 설치·기동은 하지 않음 | Go + Node.js |
 
 ### 방법 1. 설치 스크립트 하나로 설치 (기본, 권장)
@@ -103,9 +103,9 @@
 
 ```bash
 mkdir sunset-linux-manager && cd sunset-linux-manager
-curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/full-setup.sh -o full-setup.sh
-bash full-setup.sh                  # 최신 릴리스 다운로드 설치+기동
-bash full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
+curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/install.sh -o install.sh
+bash install.sh                  # 최신 릴리스 다운로드 설치+기동
+bash install.sh --version v1.0.0 # 특정 버전 고정 설치
 ./start.sh    # 시작
 ./stop.sh     # 종료
 ./restart.sh  # 재시작
@@ -124,7 +124,7 @@ Go와 Node.js가 필요합니다. 네트워크가 막힌 환경이나 소스를
 직접 검증해 빌드하려는 경우에 쓰세요. 설치 위치 규칙은 같습니다.
 
 ```bash
-bash full-setup.sh --from-source    # 소스 빌드 후 설치+기동
+bash install.sh --from-source    # 소스 빌드 후 설치+기동
 # 바이너리만 만들려면 (설치·기동 없음):
 git clone https://github.com/devsunset/sunset-linux-manager.git
 cd sunset-linux-manager
@@ -143,12 +143,12 @@ amd64/arm64 바이너리, 설치 스크립트, SHA256SUMS를 만들어 올립니
 실제 호스트 계정을 건드리지 않고 기능을 체험할 수 있습니다.
 
 ```bash
-bash full-setup.sh --demo       # 데모 계정 포함, loopback 전용
-bash full-setup.sh --local      # systemd 없이 현재 계정으로 로컬 실행
+bash install.sh --demo       # 데모 계정 포함, loopback 전용
+bash install.sh --local      # systemd 없이 현재 계정으로 로컬 실행
 ./stop.sh                       # 종료 (restart.sh/status.sh도 있음)
 ```
 
-Windows에서는 `full-setup.bat`이 Podman 스택으로 체험 환경을 띄웁니다.
+Windows에서는 `install.bat`이 Podman 스택으로 체험 환경을 띄웁니다.
 실제 호스트 관리는 리눅스에서 위 설치를 따르세요. Podman/Quadlet/Kubernetes
 구성은 보조 경로로 [docs/deployment.md](docs/deployment.md)에 정리했습니다.
 
@@ -201,7 +201,7 @@ React + Vite + xterm.js(콘솔), SQLite(WAL).
   (바이너리 다운로드·체크섬 검증·스크립트 생성·기동·종료)과
   소스 빌드 설치(`--from-source`) 두 경로 모두 실측 검증했습니다.
 - 미검증: 실제 Linux 호스트 계정 변경(host 모드), 실제 systemd 호스트
-  설치·서비스 제어, 사용자 PC full-setup 실행, 실기기 표시,
+  설치·서비스 제어, 사용자 PC install 실행, 실기기 표시,
   Kubernetes 실클러스터 배포와 TLS 종단 구성
 
 ## 라이선스

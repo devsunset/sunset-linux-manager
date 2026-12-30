@@ -17,7 +17,7 @@ if git grep --untracked -nE "$HIGH_CONFIDENCE" -- . ':!scripts/secret-scan.sh' '
   echo "비밀값으로 보이는 패턴이 발견됐습니다." >&2; fail=1
 fi
 
-DEPLOY_PATHS=(deploy full-setup.sh full-setup.bat .github/workflows scripts)
+DEPLOY_PATHS=(deploy install.sh install.bat .github/workflows scripts)
 # 알려진 기본값이 배포 경로에 다시 들어오면 실패합니다.
 # (smoke-test.sh의 데모 계정 검사용 비밀번호는 제외 대상이 아닙니다:
 #  아래 패턴은 관리자 기본 비밀번호와 플레이스홀더 토큰만 봅니다.)
@@ -29,7 +29,7 @@ fi
 # 하드코딩된 비밀값 대입: PASSWORD/TOKEN/SECRET = '...' 형태.
 # 환경변수 참조(${...}, process.env), 플레이스홀더(<...>, 예시 문구)는 제외합니다.
 if git grep --untracked -nE "(ADMIN_PASSWORD|AGENT_TOKEN|PASSWORD|TOKEN|SECRET)[[:space:]]*[:=][[:space:]]*['\"][^'\"\$<{]{8,}['\"]" \
-    -- deploy .github/workflows full-setup.sh full-setup.bat scripts; then
+    -- deploy .github/workflows install.sh install.bat scripts; then
   echo "배포 파일에 하드코딩된 비밀값으로 보이는 대입이 있습니다." >&2; fail=1
 fi
 

@@ -2,16 +2,16 @@
 # SUNSET Linux Manager 리눅스 호스트 설치 (단일 바이너리 + systemd)
 #
 # 사용법:
-#   sudo scripts/install.sh                 최신 릴리스 바이너리를 내려받아 설치 (기본)
-#   sudo scripts/install.sh --version v1.0.0  특정 릴리스 버전 고정 설치
-#   sudo scripts/install.sh --from-source   소스에서 빌드한 뒤 설치 (Go+Node 필요)
-#   sudo scripts/install.sh --binary PATH   지정한 바이너리 설치
-#   sudo scripts/install.sh --port 3300     콘솔 포트 지정 (기본 3300)
-#   sudo scripts/install.sh --skip-systemd  파일만 설치 (서비스 등록 생략)
-#   scripts/install.sh --download-only [--out DIR]
+#   sudo scripts/host-install.sh                 최신 릴리스 바이너리를 내려받아 설치 (기본)
+#   sudo scripts/host-install.sh --version v1.0.0  특정 릴리스 버전 고정 설치
+#   sudo scripts/host-install.sh --from-source   소스에서 빌드한 뒤 설치 (Go+Node 필요)
+#   sudo scripts/host-install.sh --binary PATH   지정한 바이너리 설치
+#   sudo scripts/host-install.sh --port 3300     콘솔 포트 지정 (기본 3300)
+#   sudo scripts/host-install.sh --skip-systemd  파일만 설치 (서비스 등록 생략)
+#   scripts/host-install.sh --download-only [--out DIR]
 #                                           설치 없이 릴리스 바이너리만 내려받아
 #                                           체크섬 검증 후 DIR(기본: 실행 경로)에 둠
-#   sudo scripts/install.sh --install-dir DIR
+#   sudo scripts/host-install.sh --install-dir DIR
 #                                           설치 폴더 지정 (기본: 스크립트 실행 경로)
 #
 # 기본 다운로드 설치는 고객 리눅스에 Go/Node가 없어도 됩니다.
@@ -156,7 +156,7 @@ elif [ "$FORCE_BUILD" -eq 1 ] && [ -n "$VERSION" ]; then
 fi
 
 if [ -z "$PREFIX" ] && [ "$DOWNLOAD_ONLY" -eq 0 ]; then
-  [ "$(uname -s)" = "Linux" ] || die "리눅스 호스트 전용입니다. Windows/macOS 체험은 full-setup.bat 또는 Podman 구성을 쓰세요(docs/deployment.md)."
+  [ "$(uname -s)" = "Linux" ] || die "리눅스 호스트 전용입니다. Windows/macOS 체험은 install.bat 또는 Podman 구성을 쓰세요(docs/deployment.md)."
   [ "$(id -u)" -eq 0 ] || die "root 권한이 필요합니다: sudo $0"
   if [ "$SKIP_SYSTEMD" -eq 0 ]; then
     command -v systemctl >/dev/null 2>&1 || die "systemctl이 없습니다. 파일만 설치하려면 --skip-systemd 를 쓰세요."

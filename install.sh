@@ -12,7 +12,7 @@
 #   <실행 폴더>/systemd/               systemd 유닛 사본 (호스트 설치 시)
 #
 # 역할 구분:
-#   - 설치 스크립트(이 파일, full-setup.sh): 바이너리를 내려받아
+#   - 설치 스크립트(이 파일, install.sh): 바이너리를 내려받아
 #     실행 폴더에 구동 환경을 갖추고 기동까지 합니다. Go/Node 불필요.
 #   - 빌드 스크립트(scripts/build.sh): 소스에서 바이너리 파일만
 #     만듭니다. 설치·기동은 하지 않습니다. Go+Node 필요.
@@ -20,21 +20,21 @@
 #   없으면 소스를 내려받아 빌드합니다.
 #
 # 사용법:
-#   ./full-setup.sh            기본 설치+기동
+#   ./install.sh            기본 설치+기동
 #                              Linux+systemd: 호스트 설치(실제 계정 관리, sudo)
 #                              Linux(systemd 없음): 로컬 실행(가상 계정 mock)
-#   ./full-setup.sh --local    systemd 없이 현재 계정으로 로컬 실행
-#   ./full-setup.sh --host     호스트 설치 강제 (systemd 등록)
-#   ./full-setup.sh --demo     데모 계정 포함, loopback 전용 (로컬 전용)
-#   ./full-setup.sh --version v1.0.0   다운로드할 릴리스 버전 고정
-#   ./full-setup.sh --from-source      소스에서 빌드해 설치 (Go+Node 필요)
-#   ./full-setup.sh --skip-build       기존 바이너리 재사용
-#   ./full-setup.sh --install-dir DIR  설치 폴더 지정 (기본: 실행 경로)
-#   ./full-setup.sh --port N   콘솔 포트 지정 (기본 3300)
-#   ./full-setup.sh --stop     실행 중지
-#   ./full-setup.sh --reset    설정·데이터를 지우고 새로 설치 (확인 필요)
-#   ./full-setup.sh --yes      확인 프롬프트 없이 진행 (--reset과 함께)
-#   ./full-setup.sh --podman   Podman 스택 (저장소 체크아웃에서만, 보조 경로)
+#   ./install.sh --local    systemd 없이 현재 계정으로 로컬 실행
+#   ./install.sh --host     호스트 설치 강제 (systemd 등록)
+#   ./install.sh --demo     데모 계정 포함, loopback 전용 (로컬 전용)
+#   ./install.sh --version v1.0.0   다운로드할 릴리스 버전 고정
+#   ./install.sh --from-source      소스에서 빌드해 설치 (Go+Node 필요)
+#   ./install.sh --skip-build       기존 바이너리 재사용
+#   ./install.sh --install-dir DIR  설치 폴더 지정 (기본: 실행 경로)
+#   ./install.sh --port N   콘솔 포트 지정 (기본 3300)
+#   ./install.sh --stop     실행 중지
+#   ./install.sh --reset    설정·데이터를 지우고 새로 설치 (확인 필요)
+#   ./install.sh --yes      확인 프롬프트 없이 진행 (--reset과 함께)
+#   ./install.sh --podman   Podman 스택 (저장소 체크아웃에서만, 보조 경로)
 #
 # 공통 원칙:
 # - 데모 계정은 기본으로 만들지 않습니다(SEED_DEMO=0).
@@ -47,7 +47,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # 저장소 체크아웃 안에서 실행 중인지 판별합니다. 단독 실행이면 비어 있습니다.
 REPO=""
-if [ -f "$SCRIPT_DIR/scripts/install.sh" ] && [ -f "$SCRIPT_DIR/go.mod" ]; then
+if [ -f "$SCRIPT_DIR/scripts/host-install.sh" ] && [ -f "$SCRIPT_DIR/go.mod" ]; then
   REPO="$SCRIPT_DIR"
 fi
 INSTALL_DIR="${SLM_INSTALL_DIR:-$PWD}"
@@ -65,9 +65,9 @@ RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-li
 RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
 SOURCE_REPO_URL="${SLM_SOURCE_REPO_URL:-https://github.com/devsunset/sunset-linux-manager.git}"
 
-log() { echo "[full-setup] $*"; }
-warn() { echo "[full-setup] 주의: $*" >&2; }
-die() { echo "[full-setup] 실패: $*" >&2; exit 1; }
+log() { echo "[install] $*"; }
+warn() { echo "[install] 주의: $*" >&2; }
+die() { echo "[install] 실패: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -731,7 +731,7 @@ do_reset() {
 # --- 로컬 실행 (가상 계정 mock, 현재 계정) ---------------------------------------
 run_local() {
   [ "$(uname -s)" = "Linux" ] \
-    || die "로컬 실행은 리눅스 전용입니다. Windows 체험은 full-setup.bat(Podman)을 쓰세요."
+    || die "로컬 실행은 리눅스 전용입니다. Windows 체험은 install.bat(Podman)을 쓰세요."
   if [ "$(id -u)" -eq 0 ]; then
     die "로컬 실행은 root로 하지 않습니다(서버/가상 에이전트가 root 실행을 거부합니다). 일반 계정으로 실행하거나 --host 로 설치하세요."
   fi
@@ -746,7 +746,7 @@ run_local() {
   log "실행/종료 스크립트를 만들었습니다: $INSTALL_DIR/{start,stop,restart,status}.sh"
   "$INSTALL_DIR/start.sh" || die "기동에 실패했습니다. 로그를 확인하세요: $INSTALL_DIR/logs/"
   print_banner "로컬 실행, 가상 계정 mock"
-  echo " 실제 호스트 계정 관리는 sudo ./full-setup.sh --host 로 설치하세요."
+  echo " 실제 호스트 계정 관리는 sudo ./install.sh --host 로 설치하세요."
 }
 
 # --- 호스트 설치 (systemd 등록, 실제 계정 관리) ----------------------------------
@@ -769,27 +769,27 @@ run_host() {
   fi
   [ "$RESET" -eq 1 ] && do_reset
 
-  # 저장소 체크아웃이면 install.sh에 위임합니다(같은 규칙).
-  if [ -n "$REPO" ] && [ -f "$REPO/scripts/install.sh" ]; then
+  # 저장소 체크아웃이면 scripts/host-install.sh에 위임합니다(같은 규칙).
+  if [ -n "$REPO" ] && [ -f "$REPO/scripts/host-install.sh" ]; then
     if [ "$(id -u)" -eq 0 ]; then
       if [ "$SKIP_BUILD" -eq 1 ]; then
         obtain_binary
-        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+        bash "$REPO/scripts/host-install.sh" --install-dir "$INSTALL_DIR" \
           --binary "$INSTALL_DIR/sunset-linux-manager" ${PORT:+--port "$PORT"}
       elif [ "$FROM_SOURCE" -eq 1 ]; then
-        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+        bash "$REPO/scripts/host-install.sh" --install-dir "$INSTALL_DIR" \
           --from-source ${PORT:+--port "$PORT"}
       elif [ -n "$VERSION" ]; then
-        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+        bash "$REPO/scripts/host-install.sh" --install-dir "$INSTALL_DIR" \
           --version "$VERSION" ${PORT:+--port "$PORT"}
       else
-        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+        bash "$REPO/scripts/host-install.sh" --install-dir "$INSTALL_DIR" \
           ${PORT:+--port "$PORT"}
       fi
     else
       obtain_binary
       log "호스트에 설치합니다(sudo)..."
-      sudo bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+      sudo bash "$REPO/scripts/host-install.sh" --install-dir "$INSTALL_DIR" \
         --binary "$INSTALL_DIR/sunset-linux-manager" ${PORT:+--port "$PORT"}
     fi
     return 0
@@ -861,7 +861,7 @@ run_host() {
 # --- Podman 보조 경로 (저장소 체크아웃에서만) --------------------------------------
 run_podman() {
   [ -n "$REPO" ] && [ -f "$REPO/deploy/podman/compose.yaml" ] \
-    || die "Podman 경로는 저장소 체크아웃이 필요합니다. 단독 설치는 옵션 없이 실행하세요(다운로드 설치), Windows 체험은 full-setup.bat을 쓰세요."
+    || die "Podman 경로는 저장소 체크아웃이 필요합니다. 단독 설치는 옵션 없이 실행하세요(다운로드 설치), Windows 체험은 install.bat을 쓰세요."
   command -v podman >/dev/null 2>&1 \
     || die "Podman이 없습니다. https://podman.io/docs/installation 에서 설치한 뒤 다시 실행하세요."
   local compose=()
@@ -917,7 +917,7 @@ if [ -z "$MODE" ]; then
   elif [ "$(uname -s)" = "Linux" ]; then
     MODE="local"
   else
-    die "이 환경에서는 자동 설치를 지원하지 않습니다. 리눅스에서 실행하거나 Windows full-setup.bat(Podman 체험)을 쓰세요."
+    die "이 환경에서는 자동 설치를 지원하지 않습니다. 리눅스에서 실행하거나 Windows install.bat(Podman 체험)을 쓰세요."
   fi
   log "실행 모드: $MODE (바꾸려면 --host/--local/--podman)"
 fi

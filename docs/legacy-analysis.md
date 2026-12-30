@@ -370,7 +370,7 @@ BoltDB 내용을 직접 옮기는 경로는 제공되지 않는다. 스키마가
    권한을, `기존 CLI config cat`으로 전역 설정을 기록한다. 공유 링크 목록도
    함께 적어 둔다. 이 CLI는 DB만 읽으며 리눅스 계정을 건드리지 않는다.
 3. **새 제품 설치**: 단일 바이너리를 호스트에 설치한다
-   (`./full-setup.sh` 또는 `sudo scripts/install.sh`). serve는 비특권,
+   (`./install.sh` 또는 `sudo scripts/host-install.sh`). serve는 비특권,
    agent만 root systemd 서비스로 등록되고 `AGENT_MODE=host`가 고정된다.
    파일 범위를 기존 홈 디렉터리 구조에 맞춘다.
 4. **콘솔 계정 재생성**: 관리자 계정을 새로 만들고, 기존 사용자는 역할

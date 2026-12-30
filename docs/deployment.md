@@ -8,10 +8,10 @@
 
 | 구분 | 데모 계정 | 바인딩 | 용도 |
 |---|---|---|---|
-| 호스트 설치 (`./full-setup.sh` 또는 `sudo scripts/install.sh`) | 없음 (`SEED_DEMO=0` 고정) | loopback 전용 | 실제 리눅스 계정 관리 (기본) |
-| 로컬 실행 (`./full-setup.sh --local`) | 없음 (기본) | loopback 전용 | 가상 계정(mock) 평가 |
-| 데모 (`./full-setup.sh --demo`) | 있음 (명시적 opt-in) | loopback 강제 | 기능 체험 전용 |
-| Podman (`./full-setup.sh --podman`, Windows `full-setup.bat`) | 없음 (기본) | loopback 전용 | Windows/macOS 체험·평가 (보조) |
+| 호스트 설치 (`./install.sh` 또는 `sudo scripts/host-install.sh`) | 없음 (`SEED_DEMO=0` 고정) | loopback 전용 | 실제 리눅스 계정 관리 (기본) |
+| 로컬 실행 (`./install.sh --local`) | 없음 (기본) | loopback 전용 | 가상 계정(mock) 평가 |
+| 데모 (`./install.sh --demo`) | 있음 (명시적 opt-in) | loopback 강제 | 기능 체험 전용 |
+| Podman (`./install.sh --podman`, Windows `install.bat`) | 없음 (기본) | loopback 전용 | Windows/macOS 체험·평가 (보조) |
 | Kubernetes | 없음 (`SEED_DEMO=0` 명시) | ClusterIP | 클러스터 내 평가 (보조) |
 
 공통 원칙:
@@ -28,7 +28,7 @@
 
 | 스크립트 | 역할 | 필요한 것 |
 |---|---|---|
-| **설치 스크립트** `full-setup.sh` | 파일 하나만 내려받아 실행하면 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고 기동 | 없음 (curl/wget만) |
+| **설치 스크립트** `install.sh` | 파일 하나만 내려받아 실행하면 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고 기동 | 없음 (curl/wget만) |
 | **빌드 스크립트** `scripts/build.sh` | 소스에서 바이너리 파일만 생성. 설치·기동은 하지 않음 | Go + Node.js |
 
 설치 위치는 **스크립트를 실행한 폴더**입니다. `/usr` 쪽에 복사하지
@@ -54,9 +54,9 @@
 
 ```bash
 mkdir sunset-linux-manager && cd sunset-linux-manager
-curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/full-setup.sh -o full-setup.sh
-bash full-setup.sh                  # 최신 릴리스 다운로드 설치+기동
-bash full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
+curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/install.sh -o install.sh
+bash install.sh                  # 최신 릴리스 다운로드 설치+기동
+bash install.sh --version v1.0.0 # 특정 버전 고정 설치
 ./start.sh    # 시작 (systemd 모드에서는 systemctl 위임)
 ./stop.sh     # 종료
 ./restart.sh  # 재시작
@@ -80,12 +80,12 @@ systemd가 없으면 로컬 실행(가상 계정 mock)합니다. 경로에 공�
 단계별로 하려면(저장소 체크아웃 기준):
 
 ```bash
-scripts/install.sh --download-only  # 실행 폴더에 다운로드+체크섬 검증만
-sudo scripts/install.sh             # 최신 릴리스 다운로드 호스트 설치
-sudo scripts/install.sh --version v1.0.0   # 버전 고정
-sudo scripts/install.sh --binary ./sunset-linux-manager  # 받은 바이너리 설치
-sudo scripts/install.sh --port 3300        # 포트 지정
-sudo scripts/install.sh --install-dir /srv/slm  # 설치 폴더 지정
+scripts/host-install.sh --download-only  # 실행 폴더에 다운로드+체크섬 검증만
+sudo scripts/host-install.sh             # 최신 릴리스 다운로드 호스트 설치
+sudo scripts/host-install.sh --version v1.0.0   # 버전 고정
+sudo scripts/host-install.sh --binary ./sunset-linux-manager  # 받은 바이너리 설치
+sudo scripts/host-install.sh --port 3300        # 포트 지정
+sudo scripts/host-install.sh --install-dir /srv/slm  # 설치 폴더 지정
 ```
 
 ### 방법 2. 소스에서 빌드해 설치
@@ -93,12 +93,12 @@ sudo scripts/install.sh --install-dir /srv/slm  # 설치 폴더 지정
 Go와 Node.js가 필요합니다. 설치 위치 규칙은 같습니다.
 
 ```bash
-bash full-setup.sh --from-source    # 소스 빌드 후 설치+기동
+bash install.sh --from-source    # 소스 빌드 후 설치+기동
                                     # (체크아웃이 없으면 소스를 내려받아 빌드)
 # 바이너리만 만들려면 (설치·기동 없음):
 scripts/build.sh                    # dist/ 에 바이너리+SHA256SUMS 생성
 scripts/build.sh --arch all         # amd64/arm64 동시 빌드
-sudo scripts/install.sh --from-source   # 빌드+호스트 설치를 한 번에
+sudo scripts/host-install.sh --from-source   # 빌드+호스트 설치를 한 번에
 ```
 
 호스트 설치 스크립트가 하는 일:
@@ -149,10 +149,10 @@ systemd 설치 없이 현재 계정으로 serve+agent(mock)를 띄웁니다.
 실제 호스트 계정은 건드리지 않습니다.
 
 ```bash
-bash full-setup.sh --local  # 데모 계정 없음
-bash full-setup.sh --demo   # 데모 계정 포함 (loopback 강제)
+bash install.sh --local  # 데모 계정 없음
+bash install.sh --demo   # 데모 계정 포함 (loopback 강제)
 ./stop.sh                   # 종료
-bash full-setup.sh --reset --local   # 설정·데이터 삭제 후 재설치
+bash install.sh --reset --local   # 설정·데이터 삭제 후 재설치
 ```
 
 - 데이터·설정·로그는 설치 폴더 아래 `data/`·`config/`(환경 파일
@@ -173,9 +173,9 @@ bash full-setup.sh --reset --local   # 설정·데이터 삭제 후 재설치
 평가용 보조 경로로 유지합니다.
 
 ```bash
-./full-setup.sh --podman            # 비밀값 생성부터 기동·헬스 체크까지 자동
-./full-setup.sh --podman --demo     # 데모 계정 명시적 opt-in
-./full-setup.sh --stop --podman
+./install.sh --podman            # 비밀값 생성부터 기동·헬스 체크까지 자동
+./install.sh --podman --demo     # 데모 계정 명시적 opt-in
+./install.sh --stop --podman
 podman compose -f deploy/podman/compose.yaml up -d --build
   # 직접 실행 시 AGENT_TOKEN/ADMIN_PASSWORD를 반드시 주입해야 합니다.
 ```
@@ -191,10 +191,10 @@ podman compose -f deploy/podman/compose.yaml up -d --build
 - 프로젝트명은 체크아웃 경로 해시로 고유화됩니다. 다른 체크아웃의
   볼륨을 건드리거나 지우지 않습니다.
 
-### Windows full-setup.bat
+### Windows install.bat
 
 Windows에서는 리눅스 호스트 계정을 관리할 수 없으므로,
-`full-setup.bat`은 Podman 스택으로 제품을 체험하는 전용 경로로
+`install.bat`은 Podman 스택으로 제품을 체험하는 전용 경로로
 유지합니다. 실제 운영은 리눅스 서버에서 호스트 설치를 따르세요.
 동작(비밀값 무작위 생성, loopback, 데모 opt-in)은 Podman 스택과 같습니다.
 

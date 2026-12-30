@@ -1,7 +1,7 @@
 # SUNSET Linux Manager 단일 바이너리 이미지 (보조 배포 경로)
 #
 # 기본 설치는 리눅스 호스트에 바이너리를 직접 설치하는 방식입니다
-# (scripts/install.sh). 이 이미지는 Windows/macOS 체험과 평가용
+# (scripts/host-install.sh). 이 이미지는 Windows/macOS 체험과 평가용
 # 보조 경로로, 같은 바이너리를 serve/agent 두 역할로 실행합니다.
 # 컨테이너 에이전트는 가상 계정(mock) 모드 전용입니다. 실제 호스트
 # 계정 관리는 호스트 systemd 설치를 쓰세요(docs/deployment.md).
