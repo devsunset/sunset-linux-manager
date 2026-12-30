@@ -2,7 +2,7 @@ export type Lang = "ko" | "en";
 
 const ko = {
   appName: "SUNSET Linux Manager",
-  appTagline: "리눅스 파일·계정·그룹·터미널을 안전하게 관리하는 웹 콘솔",
+  appTagline: "리눅스 파일·계정·터미널 웹 콘솔",
   login: "로그인", logout: "로그아웃", username: "아이디", password: "비밀번호",
   loginFailed: "로그인에 실패했습니다.", loggingIn: "로그인 중…",
   demoAccounts: "데모 계정 (클릭하면 입력됩니다)",

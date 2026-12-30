@@ -571,14 +571,14 @@ export default function TerminalPage() {
             className="btn sm" disabled={!activeTab} title={t("terminalCopyHint")}
             onClick={() => void activePane()?.copy()}
           >
-            <Copy size={15} /> <span className="hide-sm">{t("copy")}</span>
+            <Copy size={15} /> <span>{t("copy")}</span>
           </button>
           <button
             className="btn sm" disabled={activeTab?.status !== "connected"}
             title={t("terminalPasteHint")}
             onClick={() => void activePane()?.paste()}
           >
-            <ClipboardPaste size={15} /> <span className="hide-sm">{t("paste")}</span>
+            <ClipboardPaste size={15} /> <span>{t("paste")}</span>
           </button>
           <button
             className="btn sm"
@@ -601,7 +601,7 @@ export default function TerminalPage() {
             onClick={() => void toggleFullscreen()}
           >
             {fullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
-            <span className="hide-sm">
+            <span>
               {fullscreen ? t("terminalExitFullscreen") : t("terminalFullscreen")}
             </span>
           </button>

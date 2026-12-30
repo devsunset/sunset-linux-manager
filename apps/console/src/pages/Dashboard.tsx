@@ -78,7 +78,7 @@ export default function Dashboard() {
                 </div>
                 <div className="meter"><div style={{ width: `${pct(data.system.memory.used, data.system.memory.total)}%` }} /></div>
                 <div className="meter-head">
-                  <span><HardDrive size={15} /> {t("disk")} <span className="muted mono">{data.system.disk.path}</span></span>
+                  <span><HardDrive size={15} /> {t("disk")}</span>
                   <span className="muted">
                     {t("usedOf", { used: fmtBytes(data.system.disk.used), total: fmtBytes(data.system.disk.total) })}
                     {" "}({pct(data.system.disk.used, data.system.disk.total)}%)
