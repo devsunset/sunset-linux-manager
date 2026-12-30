@@ -156,9 +156,20 @@ textarea.input { resize: vertical; }
   animation: spin .8s linear infinite;
 }
 .logo-bg { fill: var(--logo-bg); }
+.logo-frame { fill: none; stroke: var(--logo-line); stroke-opacity: .14; }
+.logo-orbit {
+  fill: none; stroke: var(--accent); stroke-opacity: .5;
+  stroke-width: 2.4; stroke-linecap: round;
+}
+.logo-dot { fill: var(--logo-line); }
 .logo-sun { fill: var(--accent); }
-.logo-line { fill: var(--logo-line); }
-.logo-line.dim { opacity: .55; }
+.logo-prompt {
+  fill: none; stroke: var(--logo-bg); stroke-width: 2.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.logo-horizon { stroke: var(--logo-line); stroke-width: 3; stroke-linecap: round; }
+.logo-reflection { stroke: var(--accent); stroke-opacity: .85; stroke-width: 2.6; stroke-linecap: round; }
+.logo-reflection.dim { stroke: var(--logo-line); stroke-opacity: .45; }
 
 .layout { display: flex; height: 100%; }
 .sidebar {

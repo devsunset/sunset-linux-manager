@@ -69,12 +69,19 @@ function initialSkin(): Skin {
 }
 
 function Logo() {
+  // SUNSET mark: a setting sun carrying the terminal prompt, ringed by an
+  // orbit arc with a satellite dot, over a horizon and its reflections.
   return (
-    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" className="logo">
-      <rect width="32" height="32" rx="7" className="logo-bg" />
-      <circle cx="16" cy="19" r="7" className="logo-sun" />
-      <rect x="5" y="22" width="22" height="3" rx="1.5" className="logo-line" />
-      <rect x="8" y="27" width="16" height="2" rx="1" className="logo-line dim" />
+    <svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true" className="logo">
+      <rect x="2" y="2" width="60" height="60" rx="14" className="logo-bg" />
+      <rect x="5.5" y="5.5" width="53" height="53" rx="11" className="logo-frame" />
+      <path d="M14.5 38a17.5 17.5 0 0 1 35 0" className="logo-orbit" />
+      <circle cx="43.3" cy="24.6" r="2.3" className="logo-dot" />
+      <path d="M20 38a12 12 0 0 1 24 0Z" className="logo-sun" />
+      <path d="M28.6 28.8 34 32.6l-5.4 3.8" className="logo-prompt" />
+      <path d="M13 38h38" className="logo-horizon" />
+      <path d="M22 45h20" className="logo-reflection" />
+      <path d="M26.5 51h11" className="logo-reflection dim" />
     </svg>
   );
 }

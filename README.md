@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" width="84" height="84" alt="SUNSET Linux Manager 로고"></p>
+
 # SUNSET Linux Manager
 
 리눅스 서버의 파일·계정·그룹·터미널을 웹으로 안전하게 관리하는 콘솔입니다.
