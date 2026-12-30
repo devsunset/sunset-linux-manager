@@ -193,8 +193,8 @@ describe("mock 터미널 격리", () => {
       const demoOut = await waitOutput(demoId, "TOKEN=[]");
       expect(demoOut).toContain("terminal-home/demo");
       expect(demoOut).toContain("TOKEN=[]");
-      await call("POST", `/terminal/sessions/${operatorId}/input`, { data: "pwd\n" });
-      const operatorOut = await waitOutput(operatorId, "terminal-home/operator1");
+      await call("POST", `/terminal/sessions/${operatorId}/input`, { data: "pwd; echo OP-DONE-$((6*7))\n" });
+      const operatorOut = await waitOutput(operatorId, "OP-DONE-42");
       expect(operatorOut).toContain("terminal-home/operator1");
       expect(operatorOut).not.toContain("terminal-home/demo");
     } finally {

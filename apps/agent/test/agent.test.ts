@@ -217,8 +217,8 @@ describe("터미널 세션", () => {
       const resized = await call("POST", `/terminal/sessions/${id}/resize`, { cols: 120, rows: 40 });
       expect(resized.status).toBe(200);
       expect(resized.json).toEqual({ cols: 120, rows: 40 });
-      await call("POST", `/terminal/sessions/${id}/input`, { data: "pwd; stty size\n" });
-      const output = await waitOutput(id, "작업폴더/하위");
+      await call("POST", `/terminal/sessions/${id}/input`, { data: "pwd; stty size; echo PWD-DONE-$((6*7))\n" });
+      const output = await waitOutput(id, "PWD-DONE-42");
       expect(output).toContain("terminal-home");
       expect(output).toContain("작업폴더/하위");
       if (isPty) {
