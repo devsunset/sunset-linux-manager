@@ -1,0 +1,306 @@
+import { useCallback, useEffect, useState } from "react";
+import { KeyRound, Lock, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { del, errMsg, get, patch, post, qs } from "../api";
+import { NAME_RE, SHELLS, type LinuxGroup, type LinuxUser } from "../types";
+import { Badge, Empty, Field, Modal, Pagination, Skeleton, Toggle, useApp, useDebounced } from "../ui";
+
+const PAGE_SIZE = 20;
+
+type ModalState =
+  | { kind: "create" }
+  | { kind: "edit"; user: LinuxUser }
+  | { kind: "password"; user: LinuxUser }
+  | { kind: "delete"; user: LinuxUser }
+  | null;
+
+export default function Users() {
+  const { t, toast, can } = useApp();
+  const canWrite = can("users.write");
+  const [q, setQ] = useState("");
+  const dq = useDebounced(q);
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState<LinuxUser[]>([]);
+  const [total, setTotal] = useState(0);
+  const [groups, setGroups] = useState<LinuxGroup[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [modal, setModal] = useState<ModalState>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await get<{ total: number; items: LinuxUser[] }>(
+        `/api/linux-users${qs({ q: dq, page, pageSize: PAGE_SIZE })}`,
+      );
+      setItems(r.items);
+      setTotal(r.total);
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setLoading(false); }
+  }, [dq, page, toast]);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setPage(1); }, [dq]);
+  useEffect(() => {
+    if (can("groups.read")) {
+      get<{ items: LinuxGroup[] }>("/api/linux-groups")
+        .then((r) => setGroups(r.items))
+        .catch(() => setGroups([]));
+    }
+  }, [can]);
+
+  return (
+    <section>
+      <div className="page-head">
+        <h1>{t("usersTitle")}</h1>
+        <div className="head-actions">
+          {canWrite && (
+            <button className="btn primary" onClick={() => setModal({ kind: "create" })}>
+              <Plus size={15} /> {t("newUser")}
+            </button>
+          )}
+          <button className="btn" onClick={() => void load()} disabled={loading}>
+            <RefreshCw size={15} className={loading ? "spin" : ""} /> {t("refresh")}
+          </button>
+        </div>
+      </div>
+      <div className="toolbar card">
+        <div className="search-box grow">
+          <Search size={16} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("searchUsers")} aria-label={t("search")} />
+        </div>
+      </div>
+      {loading ? <Skeleton /> : items.length === 0 ? <Empty text={t("empty")} /> : (
+        <div className="table-wrap card">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t("username")}</th><th className="num">{t("uid")}</th><th>{t("home")}</th>
+                <th>{t("shell")}</th><th>{t("groups")}</th><th>{t("status")}</th>
+                {canWrite && <th className="actions-col">{t("actions")}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((u) => (
+                <tr key={u.username}>
+                  <td className="strong">{u.username}</td>
+                  <td className="num">{u.uid}</td>
+                  <td className="mono break">{u.home}</td>
+                  <td className="mono">{u.shell}</td>
+                  <td>
+                    <span className="badge-row">
+                      {u.groups.length === 0
+                        ? <span className="muted">{t("noGroups")}</span>
+                        : u.groups.map((g) => <Badge key={g}>{g}</Badge>)}
+                    </span>
+                  </td>
+                  <td>{u.locked
+                    ? <Badge tone="err"><Lock size={12} /> {t("locked")}</Badge>
+                    : <Badge tone="ok">{t("active")}</Badge>}</td>
+                  {canWrite && (
+                    <td className="actions-col">
+                      <button className="btn sm" onClick={() => setModal({ kind: "edit", user: u })}>
+                        <Pencil size={14} /> {t("edit")}
+                      </button>
+                      <button className="btn sm" onClick={() => setModal({ kind: "password", user: u })}>
+                        <KeyRound size={14} /> {t("resetPassword")}
+                      </button>
+                      <button className="btn sm danger-ghost" onClick={() => setModal({ kind: "delete", user: u })}>
+                        <Trash2 size={14} /> {t("delete")}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Pagination page={page} total={total} pageSize={PAGE_SIZE} onPage={setPage} />
+
+      {modal?.kind === "create" && (
+        <UserFormModal groups={groups} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+      )}
+      {modal?.kind === "edit" && (
+        <UserFormModal groups={groups} user={modal.user} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+      )}
+      {modal?.kind === "password" && (
+        <PasswordModal user={modal.user} onClose={() => setModal(null)} />
+      )}
+      {modal?.kind === "delete" && (
+        <DeleteUserModal user={modal.user} onClose={() => setModal(null)} onDone={async () => { setModal(null); await load(); }} />
+      )}
+    </section>
+  );
+}
+
+function GroupPicker({
+  groups, selected, onChange,
+}: { groups: LinuxGroup[]; selected: string[]; onChange: (g: string[]) => void }) {
+  const { t } = useApp();
+  if (groups.length === 0) return <p className="muted small">{t("noGroups")}</p>;
+  return (
+    <div className="chip-grid">
+      {groups.map((g) => {
+        const on = selected.includes(g.name);
+        return (
+          <button
+            type="button" key={g.name} aria-pressed={on}
+            className={`chip ${on ? "active" : ""}`}
+            onClick={() => onChange(on ? selected.filter((x) => x !== g.name) : [...selected, g.name])}
+          >
+            {g.name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function UserFormModal({
+  groups, user, onClose, onDone,
+}: {
+  groups: LinuxGroup[]; user?: LinuxUser;
+  onClose: () => void; onDone: () => Promise<void>;
+}) {
+  const { t, toast } = useApp();
+  const isEdit = Boolean(user);
+  const [username, setUsername] = useState(user?.username ?? "");
+  const [password, setPassword] = useState("");
+  const [shell, setShell] = useState(user?.shell ?? "/bin/bash");
+  const [selected, setSelected] = useState<string[]>(user?.groups ?? []);
+  const [locked, setLocked] = useState(user?.locked ?? false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    const errs: Record<string, string> = {};
+    if (!isEdit && !NAME_RE.test(username.trim())) errs.username = t("invalidUsername");
+    if (!isEdit && password && password.length < 8) errs.password = t("passwordTooShort");
+    setErrors(errs);
+    if (Object.keys(errs).length) return;
+    setBusy(true);
+    try {
+      if (isEdit && user) {
+        await patch(`/api/linux-users/${encodeURIComponent(user.username)}`, {
+          shell, groups: selected, locked,
+        });
+        toast(t("saved"));
+      } else {
+        await post("/api/linux-users", {
+          username: username.trim(),
+          ...(password ? { password } : {}),
+          shell, groups: selected,
+        });
+        toast(t("userCreated"));
+      }
+      await onDone();
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Modal title={isEdit ? `${t("editUser")} · ${user?.username}` : t("newUser")} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        {!isEdit && (
+          <>
+            <Field label={t("username")} error={errors.username} hint={t("invalidUsername")}>
+              <input className="input" value={username} autoFocus autoComplete="off"
+                onChange={(e) => setUsername(e.target.value)} />
+            </Field>
+            <Field label={t("userPassword")} error={errors.password}>
+              <input className="input" type="password" value={password} autoComplete="new-password"
+                onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+          </>
+        )}
+        <Field label={t("shell")}>
+          <select className="input" value={shell} onChange={(e) => setShell(e.target.value)}>
+            {SHELLS.map((s) => <option key={s} value={s}>{s}</option>)}
+            {!SHELLS.includes(shell as typeof SHELLS[number]) && <option value={shell}>{shell}</option>}
+          </select>
+        </Field>
+        <Field label={t("groups")}>
+          <GroupPicker groups={groups} selected={selected} onChange={setSelected} />
+        </Field>
+        {isEdit && (
+          <div className="toggle-row">
+            <span>{t("lockAccount")}</span>
+            <span className="toggle-with-label">
+              <span className="muted small">{locked ? t("on") : t("off")}</span>
+              <Toggle checked={locked} onChange={setLocked} label={t("lockAccount")} />
+            </span>
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {isEdit ? t("save") : t("create")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function PasswordModal({ user, onClose }: { user: LinuxUser; onClose: () => void }) {
+  const { t, toast } = useApp();
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (password.length < 8) { setError(t("passwordTooShort")); return; }
+    setBusy(true);
+    try {
+      await post(`/api/linux-users/${encodeURIComponent(user.username)}/password`, { password });
+      toast(t("passwordReset"));
+      onClose();
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Modal title={`${t("resetPassword")} · ${user.username}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <Field label={t("newPassword")} error={error}>
+          <input className="input" type="password" value={password} autoFocus autoComplete="new-password"
+            onChange={(e) => { setPassword(e.target.value); setError(""); }} />
+        </Field>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>
+          <button type="submit" className="btn primary" disabled={busy}>{t("confirm")}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteUserModal({
+  user, onClose, onDone,
+}: { user: LinuxUser; onClose: () => void; onDone: () => Promise<void> }) {
+  const { t, toast } = useApp();
+  const [removeHome, setRemoveHome] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await del(`/api/linux-users/${encodeURIComponent(user.username)}${qs({ removeHome: removeHome ? "true" : "false" })}`);
+      toast(t("deleted"));
+      await onDone();
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Modal title={t("deleteUserQ", { name: user.username })} onClose={onClose}>
+      <div className="toggle-row">
+        <span>{t("removeHome")} <span className="muted mono small">{user.home}</span></span>
+        <Toggle checked={removeHome} onChange={setRemoveHome} label={t("removeHome")} />
+      </div>
+      <div className="modal-actions">
+        <button className="btn" onClick={onClose}>{t("cancel")}</button>
+        <button className="btn danger" disabled={busy} onClick={() => void submit()}>{t("delete")}</button>
+      </div>
+    </Modal>
+  );
+}
