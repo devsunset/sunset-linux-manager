@@ -70,12 +70,16 @@ if [ "$DEMO" = "1" ]; then
     -d '{"username":"viewer","password":"viewer1234!"}' "$BASE/api/auth/login" >/dev/null \
     || fail "viewer 로그인 실패"
   echo "  operator/viewer 로그인 ok"
-  # viewer는 감사 로그·설정·계정 관리에 접근할 수 없어야 합니다.
-  for path in /api/audit /api/settings /api/accounts; do
+  # viewer는 감사 로그·계정 관리에 접근할 수 없어야 합니다.
+  # 설정 조회(GET)는 사이트명 표시용으로 전 역할 허용, 변경(PUT)은 차단입니다.
+  for path in /api/audit /api/accounts; do
     code="$(status_of GET "$path" "$VW_JAR" "")"
     [ "$code" = "403" ] || fail "viewer GET $path 가 $code 입니다(403 기대)"
     echo "  viewer GET $path -> 403 ok"
   done
+  code="$(status_of PUT /api/settings "$VW_JAR" '{"siteName":"nope"}')"
+  [ "$code" = "403" ] || fail "viewer PUT /api/settings 가 $code 입니다(403 기대)"
+  echo "  viewer PUT /api/settings -> 403 ok"
   # operator는 리눅스 사용자 변경·감사 로그에 접근할 수 없어야 합니다.
   code="$(status_of GET /api/audit "$OP_JAR" "")"
   [ "$code" = "403" ] || fail "operator GET /api/audit 가 $code 입니다(403 기대)"
