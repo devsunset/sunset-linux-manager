@@ -107,7 +107,7 @@ export default function Processes() {
         searching={dq.trim() !== ""} emptyText={t("noProcesses")} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th className="num"><button className="th-btn" onClick={() => toggleSort("pid")}>{t("pid")}{sortMark("pid")}</button></th>
@@ -121,13 +121,13 @@ export default function Processes() {
             <tbody>
               {pageItems.map((p) => (
                 <tr key={p.pid}>
-                  <td className="num mono">{p.pid}</td>
-                  <td>{p.user ?? "—"}</td>
-                  <td className={`num nowrap ${cpuOf(p) >= 90 ? "text-err strong" : cpuOf(p) >= 75 ? "text-warn strong" : ""}`}>
+                  <td className="num mono" data-label={t("pid")}>{p.pid}</td>
+                  <td data-label={t("processUser")}>{p.user ?? "—"}</td>
+                  <td data-label={t("cpuPercent")} className={`num nowrap ${cpuOf(p) >= 90 ? "text-err strong" : cpuOf(p) >= 75 ? "text-warn strong" : ""}`}>
                     {cpuOf(p).toFixed(1)}%
                   </td>
-                  <td className="num nowrap">{memOf(p).toFixed(1)}%</td>
-                  <td className="mono"><span className="ellipsis cmd-ellipsis" title={cmdOf(p)}>{cmdOf(p)}</span></td>
+                  <td className="num nowrap" data-label={t("memPercent")}>{memOf(p).toFixed(1)}%</td>
+                  <td className="mono" data-label={t("processCommand")}><span className="ellipsis cmd-ellipsis" title={cmdOf(p)}>{cmdOf(p)}</span></td>
                   {canWrite && (
                     <td className="actions-col">
                       <button

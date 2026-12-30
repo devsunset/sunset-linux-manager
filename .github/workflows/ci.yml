@@ -149,6 +149,7 @@ jobs:
             bash install.sh --local --port 3301 > "$WORK/setup.log" 2>&1
           cat "$WORK/setup.log"
           test -x ./sunset-linux-manager
+          test -z "$(ls sunset-linux-manager-v*-linux-* 2>/dev/null)"
           test -x ./start.sh && test -x ./stop.sh
           test -x ./restart.sh && test -x ./status.sh
           test -f ./config/server.env && test -d ./data && test -d ./logs
@@ -302,7 +303,16 @@ jobs:
           "$WORK/out/sunset-linux-manager" | grep -q 'v9.9.9'
           # 버전 고정 다운로드
           bash scripts/host-install.sh --download-only --out "$WORK/out2" --version 9.9.9
-          test -x "$WORK/out2/sunset-linux-manager-v9.9.9-linux-amd64"
+          test -x "$WORK/out2/sunset-linux-manager"
+          # 설치 폴더에는 바이너리 하나만 둡니다(버전 이름 복사본 중복 금지).
+          test ! -e "$WORK/out2/sunset-linux-manager-v9.9.9-linux-amd64"
+          # 복사 실패(쓰기 불가) 시 잘린 바이너리로 진행하지 않고 중단합니다.
+          mkdir -p "$WORK/out4" && chmod 555 "$WORK/out4"
+          if bash scripts/host-install.sh --download-only --out "$WORK/out4" --version v9.9.9; then
+            echo "복사 실패인데 다운로드 설치가 통과했습니다." >&2; exit 1
+          fi
+          test ! -e "$WORK/out4/sunset-linux-manager"
+          chmod 755 "$WORK/out4"
           # 체크섬 불일치 시 거부
           printf 'tampered' >> "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
           if bash scripts/host-install.sh --download-only --out "$WORK/out3" --version v9.9.9; then

@@ -144,18 +144,18 @@ set_env_key() {
   # $1=file $2=key $3=value
   local file="$1" key="$2" value
   value="$(quote_env_value "$3")"
-  mkdir -p "$(dirname "$file")"
-  touch "$file"
+  mkdir -p "$(dirname "$file")" || die "설정 폴더를 만들 수 없습니다: $(dirname "$file")"
+  touch "$file" || die "설정 파일을 만들 수 없습니다: $file (쓰기 권한을 확인하세요.)"
   if grep -q "^$key=" "$file" 2>/dev/null; then
     SLM_VALUE="$value" awk -v k="$key" '
       BEGIN { v = ENVIRON["SLM_VALUE"] }
       index($0, k "=") == 1 { print k "=" v; next }
       { print }
-    ' "$file" > "$file.tmp"
-    cat "$file.tmp" > "$file"
+    ' "$file" > "$file.tmp" || { rm -f "$file.tmp"; die "설정 파일 쓰기에 실패했습니다: $file (디스크 여유 공간을 확인하세요.)"; }
+    install_file 0600 "$file.tmp" "$file"
     rm -f "$file.tmp"
   else
-    echo "$key=$value" >> "$file"
+    echo "$key=$value" >> "$file" || die "설정 파일 쓰기에 실패했습니다: $file (디스크 여유 공간을 확인하세요.)"
   fi
 }
 
@@ -244,8 +244,32 @@ sha256_of() {
   fi
 }
 
+install_file() {
+  # $1=모드 $2=원본 $3=대상. 같은 폴더 임시 파일에 복사해 크기를 확인한 뒤
+  # rename으로 교체합니다. 복사 실패(디스크 부족·권한 등) 시 잘린 파일로
+  # 진행하지 않고 즉시 중단합니다. 기존 대상 파일은 실패해도 그대로입니다.
+  local mode="$1" src="$2" dest="$3" tmp_dest src_size dest_size
+  tmp_dest="$dest.tmp.$$"
+  rm -f "$tmp_dest"
+  if ! install -m "$mode" "$src" "$tmp_dest"; then
+    rm -f "$tmp_dest"
+    die "파일 복사에 실패해 설치를 중단합니다: $src -> $dest (디스크 여유 공간과 쓰기 권한을 확인한 뒤 다시 실행하세요.)"
+  fi
+  src_size="$(wc -c < "$src" | tr -d ' ')"
+  dest_size="$(wc -c < "$tmp_dest" | tr -d ' ')"
+  if [ "$src_size" != "$dest_size" ]; then
+    rm -f "$tmp_dest"
+    die "복사된 파일 크기가 원본과 달라 설치를 중단합니다: $dest (원본 ${src_size}바이트, 복사본 ${dest_size}바이트. 디스크 여유 공간을 확인하세요.)"
+  fi
+  if ! mv "$tmp_dest" "$dest"; then
+    rm -f "$tmp_dest"
+    die "파일 교체에 실패해 설치를 중단합니다: $dest (쓰기 권한을 확인한 뒤 다시 실행하세요.)"
+  fi
+}
+
 # 릴리스 바이너리를 $1 디렉터리에 내려받아 검증하고,
-# DOWNLOADED_BINARY에 버전 이름 바이너리 경로를 넣습니다.
+# DOWNLOADED_BINARY에 설치된 바이너리 경로를 넣습니다.
+# 설치 폴더에는 고정 이름 바이너리 하나만 둡니다(버전 이름 복사본 없음).
 DOWNLOADED_BINARY=""
 download_release_binary() {
   local dest_dir="$1" arch tag asset base tmp expected actual
@@ -275,12 +299,22 @@ download_release_binary() {
     die "체크섬이 일치하지 않아 설치를 거부합니다: $asset (기대 $expected, 실제 $actual). 다시 내려받거나 --from-source 로 소스 빌드 설치를 쓰세요."
   fi
   log "체크섬 검증 통과: $asset"
-  mkdir -p "$dest_dir"
-  install -m 0755 "$tmp/$asset" "$dest_dir/$asset"
-  install -m 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
-  install -m 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  mkdir -p "$dest_dir" || { rm -rf "$tmp"; die "설치 폴더를 만들 수 없습니다: $dest_dir (쓰기 권한을 확인하세요.)"; }
+  install_file 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  install_file 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
+  # 설치 폴더에 실제로 놓인 바이너리도 체크섬을 다시 확인합니다.
+  actual="$(sha256_of "$dest_dir/sunset-linux-manager")"
+  if [ "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" != "$(printf '%s' "$actual" | tr 'A-F' 'a-f')" ]; then
+    rm -rf "$tmp"
+    die "설치된 바이너리 체크섬이 일치하지 않아 설치를 중단합니다: $dest_dir/sunset-linux-manager (디스크 상태를 확인한 뒤 다시 실행하세요.)"
+  fi
+  # 옛 설치가 남긴 버전 이름 복사본(각 약 12MB)을 정리합니다.
+  local stale
+  for stale in "$dest_dir"/sunset-linux-manager-v*-linux-*; do
+    [ -e "$stale" ] && rm -f "$stale"
+  done
   rm -rf "$tmp"
-  DOWNLOADED_BINARY="$dest_dir/$asset"
+  DOWNLOADED_BINARY="$dest_dir/sunset-linux-manager"
 }
 
 # --- 실행/종료 스크립트 생성 ----------------------------------------------------
@@ -289,8 +323,10 @@ download_release_binary() {
 # 중복 실행을 막습니다. 로그는 설치 폴더/logs/ 에 남습니다.
 generate_control_scripts() {
   local dir="$1" mode="$2"
-  mkdir -p "$dir/config" "$dir/run" "$dir/logs"
-  printf '%s\n' "$mode" > "$dir/config/install-mode"
+  mkdir -p "$dir/config" "$dir/run" "$dir/logs" \
+    || die "설치 폴더를 만들 수 없습니다: $dir (쓰기 권한을 확인하세요.)"
+  printf '%s\n' "$mode" > "$dir/config/install-mode" \
+    || die "설치 모드 기록에 실패했습니다: $dir/config/install-mode"
   cat > "$dir/start.sh" <<'EOS_START_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 시작 (설치 폴더 안에서 동작합니다)
@@ -360,7 +396,7 @@ fi
 echo "시작했습니다. 접속: http://127.0.0.1:$PORT"
 echo "종료: ./stop.sh  상태: ./status.sh  로그: $DIR/logs/"
 EOS_START_SH
-  chmod 0755 "$dir/start.sh"
+  chmod 0755 "$dir/start.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/start.sh"
   cat > "$dir/stop.sh" <<'EOS_STOP_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 종료
@@ -403,7 +439,7 @@ else
   echo "실행 중인 프로세스가 없습니다."
 fi
 EOS_STOP_SH
-  chmod 0755 "$dir/stop.sh"
+  chmod 0755 "$dir/stop.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/stop.sh"
   cat > "$dir/restart.sh" <<'EOS_RESTART_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 재시작
@@ -422,7 +458,7 @@ fi
 "$DIR/stop.sh"
 exec "$DIR/start.sh"
 EOS_RESTART_SH
-  chmod 0755 "$dir/restart.sh"
+  chmod 0755 "$dir/restart.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/restart.sh"
   cat > "$dir/status.sh" <<'EOS_STATUS_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 상태
@@ -461,7 +497,7 @@ if command -v curl >/dev/null 2>&1; then
 fi
 echo "로그: $DIR/logs/ (systemd 모드는 journalctl도 함께 보세요)"
 EOS_STATUS_SH
-  chmod 0755 "$dir/status.sh"
+  chmod 0755 "$dir/status.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/status.sh"
 }
 
 
@@ -475,8 +511,9 @@ write_unit() {
   # $1=유닛 이름. 설치 폴더/systemd/ 에 사본을 만듭니다.
   local unit="$1" dest="$UNIT_DIR/$1"
   if [ -f "$ROOT/deploy/systemd/$unit" ]; then
-    render_unit < "$ROOT/deploy/systemd/$unit" > "$dest.tmp"
-    install -m 0644 "$dest.tmp" "$dest"
+    render_unit < "$ROOT/deploy/systemd/$unit" > "$dest.tmp" \
+      || die "systemd 유닛 생성에 실패했습니다: $dest"
+    install_file 0644 "$dest.tmp" "$dest"
     rm -f "$dest.tmp"
     return 0
   fi
@@ -586,7 +623,7 @@ UNIT_AGENT
       ;;
     *) die "알 수 없는 유닛입니다: $unit" ;;
   esac
-  chmod 0644 "$dest"
+  chmod 0644 "$dest" || die "systemd 유닛 권한 설정에 실패했습니다: $dest"
 }
 
 # --- 바이너리 확보: 다운로드(기본) / 소스 빌드(--from-source) / 재사용 -----------
@@ -616,9 +653,9 @@ obtain_binary() {
     log "빌드 스크립트로 소스를 빌드합니다: $src/scripts/build.sh"
     bash "$src/scripts/build.sh" \
       || die "소스 빌드에 실패했습니다. Go와 Node.js가 설치돼 있는지 확인하세요. 빌드 없이 설치하려면 옵션 없이 실행하세요."
-    install -m 0755 "$src/dist/sunset-linux-manager" "$INSTALL_DIR/sunset-linux-manager"
+    install_file 0755 "$src/dist/sunset-linux-manager" "$INSTALL_DIR/sunset-linux-manager"
     if [ -f "$src/dist/SHA256SUMS" ]; then
-      install -m 0644 "$src/dist/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
+      install_file 0644 "$src/dist/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
     fi
     log "빌드한 바이너리를 설치 폴더에 뒀습니다: $INSTALL_DIR/sunset-linux-manager"
     return 0
@@ -636,8 +673,10 @@ ensure_config() {
   local server_env="$config_dir/server.env"
   local agent_env="$config_dir/agent.env"
   mkdir -p "$config_dir" "$INSTALL_DIR/data/server/files" \
-    "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
-  touch "$server_env" "$agent_env"
+    "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs" \
+    || die "설치 폴더를 만들 수 없습니다: $INSTALL_DIR (쓰기 권한을 확인하세요.)"
+  touch "$server_env" "$agent_env" \
+    || die "설정 파일을 만들 수 없습니다: $config_dir (쓰기 권한을 확인하세요.)"
 
   local token admin_pw seed=0
   [ "$DEMO" -eq 1 ] && seed=1
@@ -674,7 +713,7 @@ ensure_config() {
   set_env_key "$server_env" DEMO_MODE "$seed"
   set_env_key "$server_env" AGENT_TOKEN "$token"
   ensure_env_key "$server_env" SESSION_HOURS 12
-  chmod 600 "$server_env" "$agent_env"
+  chmod 600 "$server_env" "$agent_env" || die "설정 파일 권한(0600) 설정에 실패했습니다: $config_dir"
   if [ "$DEMO" -eq 1 ]; then
     set_env_key "$server_env" SERVER_HOST 127.0.0.1
     warn "데모 모드입니다. 데모 계정이 생기며 loopback(127.0.0.1)으로만 열립니다."
@@ -807,37 +846,48 @@ run_host() {
   ensure_config host
   generate_control_scripts "$INSTALL_DIR" systemd
 
-  getent group sunset-manager >/dev/null 2>&1 || groupadd --system sunset-manager
+  getent group sunset-manager >/dev/null 2>&1 || groupadd --system sunset-manager \
+    || die "전용 그룹 sunset-manager 생성에 실패했습니다."
   if ! id sunset-manager >/dev/null 2>&1; then
     local nologin="/usr/sbin/nologin"
     [ -x "$nologin" ] || nologin="/sbin/nologin"
     [ -x "$nologin" ] || nologin="/bin/false"
     useradd --system --gid sunset-manager \
-      --home-dir "$INSTALL_DIR/data/server" --shell "$nologin" sunset-manager
+      --home-dir "$INSTALL_DIR/data/server" --shell "$nologin" sunset-manager \
+      || die "전용 계정 sunset-manager 생성에 실패했습니다."
     log "전용 계정 sunset-manager를 생성했습니다(로그인 불가)."
   fi
   chgrp sunset-manager "$INSTALL_DIR" 2>/dev/null || true
   chmod g+x,o+x "$INSTALL_DIR" 2>/dev/null || true
-  chown -R sunset-manager:sunset-manager "$INSTALL_DIR/data/server"
-  chown -R root:sunset-manager "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
-  chmod 0750 "$INSTALL_DIR/config" "$INSTALL_DIR/data/server" "$INSTALL_DIR/data/agent"
-  chmod 0770 "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
-  chown root:root "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env"
-  chmod 600 "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env"
+  chown -R sunset-manager:sunset-manager "$INSTALL_DIR/data/server" \
+    || die "데이터 폴더 소유자 설정에 실패했습니다: $INSTALL_DIR/data/server"
+  chown -R root:sunset-manager "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs" \
+    || die "에이전트 폴더 소유자 설정에 실패했습니다: $INSTALL_DIR"
+  chmod 0750 "$INSTALL_DIR/config" "$INSTALL_DIR/data/server" "$INSTALL_DIR/data/agent" \
+    || die "설치 폴더 권한 설정에 실패했습니다: $INSTALL_DIR"
+  chmod 0770 "$INSTALL_DIR/run" "$INSTALL_DIR/logs" \
+    || die "실행 폴더 권한 설정에 실패했습니다: $INSTALL_DIR"
+  chown root:root "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env" \
+    || die "설정 파일 소유자 설정에 실패했습니다: $INSTALL_DIR/config"
+  chmod 600 "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env" \
+    || die "설정 파일 권한(0600) 설정에 실패했습니다: $INSTALL_DIR/config"
 
   UNIT_DIR="$INSTALL_DIR/systemd"
-  mkdir -p "$UNIT_DIR"
+  mkdir -p "$UNIT_DIR" || die "systemd 유닛 폴더를 만들 수 없습니다: $UNIT_DIR"
   write_unit sunset-linux-manager-agent.service
   write_unit sunset-linux-manager-server.service
-  install -m 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
+  install_file 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
     /etc/systemd/system/sunset-linux-manager-agent.service
-  install -m 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
+  install_file 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
     /etc/systemd/system/sunset-linux-manager-server.service
-  systemctl daemon-reload
+  systemctl daemon-reload || die "systemctl daemon-reload에 실패했습니다."
   systemctl enable sunset-linux-manager-agent.service \
-    sunset-linux-manager-server.service >/dev/null
-  systemctl restart sunset-linux-manager-agent.service
-  systemctl restart sunset-linux-manager-server.service
+    sunset-linux-manager-server.service >/dev/null \
+    || die "systemd 서비스 활성화(enable)에 실패했습니다."
+  systemctl restart sunset-linux-manager-agent.service \
+    || die "에이전트 서비스 기동에 실패했습니다. journalctl -u sunset-linux-manager-agent 로 로그를 확인하세요."
+  systemctl restart sunset-linux-manager-server.service \
+    || die "서버 서비스 기동에 실패했습니다. journalctl -u sunset-linux-manager-server 로 로그를 확인하세요."
 
   local port healthy=0
   port="$(resolve_port)"
@@ -895,7 +945,7 @@ SEED_DEMO=$DEMO
 DEMO_MODE=$DEMO
 SESSION_HOURS=12
 EOF
-    chmod 600 "$env_file"
+    chmod 600 "$env_file" || die ".env 권한(0600) 설정에 실패했습니다: $env_file"
   else
     set_env_key "$env_file" SEED_DEMO "$DEMO"
     set_env_key "$env_file" DEMO_MODE "$DEMO"

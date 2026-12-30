@@ -652,13 +652,14 @@ export default function TerminalPage() {
           >
             <Square size={15} /> {t("endSession")}
           </button>
+          <span className="terminal-font-label muted small">{t("terminalFontSize")}</span>
           <span className="seg" role="group" aria-label={t("terminalFontSize")}>
             <button
               className="seg-btn" aria-label={t("terminalFontSmaller")} title={t("terminalFontSmaller")}
               disabled={fontSize <= 10}
               onClick={() => setFontSize((v) => Math.max(10, v - 1))}
             ><Minus size={14} /></button>
-            <span className="seg-value" aria-label={`${t("terminalFontSize")} ${fontSize}`}>{fontSize}</span>
+            <span className="seg-value" aria-label={`${t("terminalFontSize")} ${fontSize}`}>{fontSize}px</span>
             <button
               className="seg-btn" aria-label={t("terminalFontLarger")} title={t("terminalFontLarger")}
               disabled={fontSize >= 22}

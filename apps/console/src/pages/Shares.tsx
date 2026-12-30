@@ -102,7 +102,7 @@ export default function Shares() {
         searching={dq.trim() !== ""} emptyText={t("noShares")} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("sharePath")}</th><th>{t("expiresAt")}</th><th>{t("password")}</th>
@@ -112,13 +112,13 @@ export default function Shares() {
             <tbody>
               {pageItems.map((s) => (
                 <tr key={s.id}>
-                  <td className="mono"><span className="ellipsis" title={s.path}>{s.path}</span></td>
-                  <td>{expiryCell(s)}</td>
-                  <td>{s.hasPassword
+                  <td className="mono" data-label={t("sharePath")}><span className="ellipsis" title={s.path}>{s.path}</span></td>
+                  <td data-label={t("expiresAt")}>{expiryCell(s)}</td>
+                  <td data-label={t("password")}>{s.hasPassword
                     ? <Badge tone="warn"><Lock size={12} /> {t("hasPassword")}</Badge>
                     : <Badge><LockOpen size={12} /> {t("noPassword")}</Badge>}</td>
-                  <td className="num">{s.downloads.toLocaleString()}</td>
-                  <td className="nowrap">{fmtDate(s.createdAt, lang)}</td>
+                  <td className="num" data-label={t("downloads")}>{s.downloads.toLocaleString()}</td>
+                  <td className="nowrap" data-label={t("createdAt")}>{fmtDate(s.createdAt, lang)}</td>
                   <td className="actions-col">
                     <button className="btn sm" onClick={async () => {
                       const ok = await copyText(absUrl(s.url));

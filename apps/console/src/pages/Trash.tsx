@@ -89,7 +89,7 @@ export default function TrashPage() {
         searching={dq.trim() !== ""} emptyText={t("trashEmpty")} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("name")}</th><th>{t("originalPath")}</th>
@@ -100,7 +100,7 @@ export default function TrashPage() {
             <tbody>
               {pageItems.map((item) => (
                 <tr key={item.id}>
-                  <td>
+                  <td data-label={t("name")}>
                     <span className="file-name">
                       {item.type === "dir"
                         ? <Folder size={18} className="file-icon dir" />
@@ -109,11 +109,11 @@ export default function TrashPage() {
                       {item.type === "dir" && <Badge>{t("folder")}</Badge>}
                     </span>
                   </td>
-                  <td className="mono"><span className="ellipsis" title={item.originalPath ?? item.path ?? ""}>
+                  <td className="mono" data-label={t("originalPath")}><span className="ellipsis" title={item.originalPath ?? item.path ?? ""}>
                     {item.originalPath ?? item.path ?? "—"}
                   </span></td>
-                  <td className="num nowrap">{item.size !== undefined ? fmtBytes(item.size) : "—"}</td>
-                  <td className="nowrap">{fmtDate(item.deletedAt ?? item.mtime, lang)}</td>
+                  <td className="num nowrap" data-label={t("size")}>{item.size !== undefined ? fmtBytes(item.size) : "—"}</td>
+                  <td className="nowrap" data-label={t("deletedAt")}>{fmtDate(item.deletedAt ?? item.mtime, lang)}</td>
                   {canWrite && (
                     <td className="actions-col">
                       <button className="btn sm" onClick={() => void restore(item)}>

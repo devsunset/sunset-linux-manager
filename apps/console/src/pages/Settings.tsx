@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  Copy, MonitorSmartphone, Pencil, Plus, RefreshCw, Save, Search, ShieldCheck, Trash2,
+  Copy, MonitorSmartphone, Pencil, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Trash2,
 } from "lucide-react";
 import { del, errText, fmtDate, get, patch, post, put } from "../api";
 import { NAME_RE, type Account, type SessionItem, type SiteSettings } from "../types";
@@ -119,7 +119,7 @@ function SiteSettingsCard() {
 
   return (
     <div className="card">
-      <h2 className="card-title">{t("settingsTitle")}</h2>
+      <h2 className="card-title"><Settings2 size={16} /> {t("generalSettings")}</h2>
       {loading && !data ? <Skeleton rows={3} /> : error && !data ? (
         <div className="empty error-state" role="alert">
           <p className="strong">{t("loadFailed")}</p>
@@ -445,7 +445,7 @@ function AccountsCard() {
         searching={dq.trim() !== ""} onRetry={reload}
       >
         <div className="table-wrap">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("username")}</th><th>{t("displayName")}</th><th>{t("role")}</th>
@@ -455,10 +455,10 @@ function AccountsCard() {
             <tbody>
               {pageItems.map((a) => (
                 <tr key={a.id}>
-                  <td className="strong"><span className="ellipsis" title={a.username}>{a.username}</span></td>
-                  <td><span className="ellipsis" title={a.displayName}>{a.displayName}</span></td>
-                  <td><Badge tone={a.role === "admin" ? "accent" : undefined}>{roleLabel(a.role)}</Badge></td>
-                  <td className="mono">{a.linuxUsername ?? "—"}</td>
+                  <td className="strong" data-label={t("username")}><span className="ellipsis" title={a.username}>{a.username}</span></td>
+                  <td data-label={t("displayName")}><span className="ellipsis" title={a.displayName}>{a.displayName}</span></td>
+                  <td data-label={t("role")}><Badge tone={a.role === "admin" ? "accent" : undefined}>{roleLabel(a.role)}</Badge></td>
+                  <td className="mono" data-label={t("linuxUsername")}>{a.linuxUsername ?? "—"}</td>
                   <td className="actions-col">
                     <button className="btn sm" onClick={() => setModal({ kind: "edit", account: a })}>
                       <Pencil size={14} /> {t("edit")}

@@ -1,6 +1,6 @@
 {
   "name": "sunset-linux-manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "license": "Apache-2.0",
   "description": "SUNSET Linux Manager - secure web console for Linux files, accounts, groups and terminal",

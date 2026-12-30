@@ -783,3 +783,73 @@ tr[tabindex]:focus-visible, .file-card[tabindex]:focus-visible { outline-offset:
   .topbar .badge { display: none; }
   .user-btn-name { display: none; }
 }
+
+/* ---------- 통합테스트 후속 수정 ---------- */
+/* 차트 선 색상: 스킨마다 CPU/메모리가 확실히 구분되게 합니다.
+   (선셋 스킨은 accent와 link가 모두 앰버라 겹쳤습니다.) */
+:root, :root[data-skin="dark"] { --chart-cpu: #f59e0b; --chart-mem: #58a6ff; }
+:root[data-skin="light"] { --chart-cpu: #b45309; --chart-mem: #0969da; }
+:root[data-skin="sunset"] { --chart-cpu: #f59e0b; --chart-mem: #2dd4bf; }
+.chart-line.cpu { stroke: var(--chart-cpu); }
+.chart-line.mem { stroke: var(--chart-mem); }
+.legend-dot.cpu { background: var(--chart-cpu); }
+.legend-dot.mem { background: var(--chart-mem); }
+
+/* 네트워크 값: 단위(KB 등)가 숫자에서 떨어져 줄바꿈되지 않게 합니다. */
+.kv dd.network-value { word-break: normal; overflow-wrap: normal; }
+.terminal-font-label { white-space: nowrap; font-weight: 600; }
+.seg-value { min-width: 44px; padding: 0 4px; }
+
+@media (max-width: 760px) {
+  /* 머리 버튼: 3+1처럼 들쭉날쭉하지 않게 2열 균등 배치 (4개면 2x2). */
+  .head-actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;
+  }
+  .head-actions .btn { flex: none; width: 100%; min-width: 0; }
+  .head-actions .btn:last-of-type:nth-of-type(odd) { grid-column: span 2; }
+  .head-actions .btn:only-of-type { grid-column: span 2; }
+  .head-actions .hide-sm { display: none; }
+
+  /* 표 카드형 전환: 열이 잘려 작업 버튼·상태·IP가 안 보이던 문제 수정.
+     각 셀은 라벨(data-label) + 값 한 줄로 표시하고, 작업 버튼은
+     카드 하단에 균등 폭으로 놓입니다. */
+  .table-wrap:has(> .table.cards) { overflow-x: visible; }
+  .table.cards { min-width: 0; }
+  .table.cards thead { display: none; }
+  .table.cards tbody tr {
+    display: block; padding: 8px 14px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .table.cards tbody tr:last-child { border-bottom: 0; }
+  .table.cards td {
+    display: flex; align-items: center; justify-content: flex-start;
+    gap: 14px; padding: 6px 0; border: 0; text-align: right;
+    min-width: 0;
+  }
+  .table.cards td::before {
+    content: attr(data-label); color: var(--muted);
+    font-size: 12px; font-weight: 600; text-align: left;
+    flex: 0 0 auto; white-space: nowrap; margin-right: auto;
+  }
+  .table.cards td .ellipsis { max-width: 62vw; }
+  .table.cards td .badge-row { justify-content: flex-end; }
+  .table.cards td.actions-col {
+    display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px;
+    text-align: left;
+  }
+  .table.cards td.actions-col::before { content: none; }
+  .table.cards td.actions-col .btn { flex: 1 1 0; margin-left: 0; min-width: 0; }
+  .table.cards .num { text-align: right; }
+
+  /* 감사 기간 필터: 날짜 입력이 한 줄에서 균등하게 */
+  .period-filter { flex: 1 1 100%; }
+  .period-filter .inline-field { flex: 1 1 0; min-width: 0; }
+  .period-filter .input { flex: 1 1 auto; min-width: 0; width: auto; }
+}
+
+/* 데스크톱 표가 컨테이너보다 넓어져 작업 열이 잘리지 않게 합니다. */
+td .ellipsis { max-width: 260px; }
+.table .actions-col .btn.sm { padding: 3px 8px; }
+@media (max-width: 760px) {
+  .period-filter .inline-field > span { white-space: nowrap; }
+}

@@ -72,14 +72,14 @@ export default function Audit() {
           <label className="inline-field">
             <span>{t("auditFrom")}</span>
             <input
-              className="input select-auto" type="date" value={from} max={to || undefined}
+              className="input select-auto" type="date" lang={lang === "ko" ? "ko-KR" : "en-US"} value={from} max={to || undefined}
               aria-label={t("auditFrom")} onChange={(e) => setFrom(e.target.value)}
             />
           </label>
           <label className="inline-field">
             <span>{t("auditTo")}</span>
             <input
-              className="input select-auto" type="date" value={to} min={from || undefined}
+              className="input select-auto" type="date" lang={lang === "ko" ? "ko-KR" : "en-US"} value={to} min={from || undefined}
               aria-label={t("auditTo")} onChange={(e) => setTo(e.target.value)}
             />
           </label>
@@ -98,7 +98,7 @@ export default function Audit() {
         searching={searching} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("at")}</th><th>{t("actor")}</th><th>{t("action")}</th>
@@ -108,17 +108,17 @@ export default function Audit() {
             <tbody>
               {items.map((a) => (
                 <tr key={a.id}>
-                  <td className="nowrap">{fmtDate(a.at, lang)}</td>
-                  <td><span className="ellipsis" title={a.actor}>{a.actor}</span></td>
-                  <td>
+                  <td className="nowrap" data-label={t("at")}>{fmtDate(a.at, lang)}</td>
+                  <td data-label={t("actor")}><span className="ellipsis" title={a.actor}>{a.actor}</span></td>
+                  <td data-label={t("action")}>
                     <Badge tone={a.action.includes("failed") || a.action.includes("delete") ? "err" : undefined}>
                       {auditActionLabel(lang, a.action)}
                     </Badge>
                     <span className="muted small mono block">{a.action}</span>
                   </td>
-                  <td className="mono"><span className="ellipsis" title={a.target}>{a.target}</span></td>
-                  <td><span className="ellipsis" title={a.detail}>{a.detail}</span></td>
-                  <td className="mono nowrap">{a.ip}</td>
+                  <td className="mono" data-label={t("target")}><span className="ellipsis" title={a.target}>{a.target}</span></td>
+                  <td data-label={t("detail")}><span className="ellipsis" title={a.detail}>{a.detail}</span></td>
+                  <td className="mono nowrap" data-label={t("ip")}>{a.ip}</td>
                 </tr>
               ))}
             </tbody>

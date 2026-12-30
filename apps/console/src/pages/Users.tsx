@@ -58,7 +58,7 @@ export default function Users() {
         searching={dq.trim() !== ""} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("username")}</th><th className="num">{t("uid")}</th><th>{t("home")}</th>
@@ -69,18 +69,18 @@ export default function Users() {
             <tbody>
               {items.map((u) => (
                 <tr key={u.username}>
-                  <td className="strong"><span className="ellipsis" title={u.username}>{u.username}</span></td>
-                  <td className="num">{u.uid}</td>
-                  <td className="mono"><span className="ellipsis" title={u.home}>{u.home}</span></td>
-                  <td className="mono nowrap">{u.shell}</td>
-                  <td>
+                  <td className="strong" data-label={t("username")}><span className="ellipsis" title={u.username}>{u.username}</span></td>
+                  <td className="num" data-label={t("uid")}>{u.uid}</td>
+                  <td className="mono" data-label={t("home")}><span className="ellipsis" title={u.home}>{u.home}</span></td>
+                  <td className="mono nowrap" data-label={t("shell")}>{u.shell}</td>
+                  <td data-label={t("groups")}>
                     <span className="badge-row">
                       {u.groups.length === 0
                         ? <span className="muted">{t("noGroups")}</span>
                         : u.groups.map((g) => <Badge key={g}>{g}</Badge>)}
                     </span>
                   </td>
-                  <td>{u.locked
+                  <td data-label={t("status")}>{u.locked
                     ? <Badge tone="err"><Lock size={12} /> {t("locked")}</Badge>
                     : <Badge tone="ok">{t("active")}</Badge>}</td>
                   {canWrite && (

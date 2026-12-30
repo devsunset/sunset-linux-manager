@@ -20,7 +20,7 @@ import (
 )
 
 // agentVersion은 /health 응답의 버전이다. Node판 AGENT_VERSION과 동일하다.
-const agentVersion = "1.0.0"
+const agentVersion = "1.0.1"
 
 const maxBodyBytes = 1024 * 1024
 

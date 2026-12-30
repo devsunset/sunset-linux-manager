@@ -259,8 +259,32 @@ sha256_of() {
   fi
 }
 
+install_file() {
+  # $1=모드 $2=원본 $3=대상. 같은 폴더 임시 파일에 복사해 크기를 확인한 뒤
+  # rename으로 교체합니다. 복사 실패(디스크 부족·권한 등) 시 잘린 파일로
+  # 진행하지 않고 즉시 중단합니다. 기존 대상 파일은 실패해도 그대로입니다.
+  local mode="$1" src="$2" dest="$3" tmp_dest src_size dest_size
+  tmp_dest="$dest.tmp.$$"
+  rm -f "$tmp_dest"
+  if ! install -m "$mode" "$src" "$tmp_dest"; then
+    rm -f "$tmp_dest"
+    die "파일 복사에 실패해 설치를 중단합니다: $src -> $dest (디스크 여유 공간과 쓰기 권한을 확인한 뒤 다시 실행하세요.)"
+  fi
+  src_size="$(wc -c < "$src" | tr -d ' ')"
+  dest_size="$(wc -c < "$tmp_dest" | tr -d ' ')"
+  if [ "$src_size" != "$dest_size" ]; then
+    rm -f "$tmp_dest"
+    die "복사된 파일 크기가 원본과 달라 설치를 중단합니다: $dest (원본 ${src_size}바이트, 복사본 ${dest_size}바이트. 디스크 여유 공간을 확인하세요.)"
+  fi
+  if ! mv "$tmp_dest" "$dest"; then
+    rm -f "$tmp_dest"
+    die "파일 교체에 실패해 설치를 중단합니다: $dest (쓰기 권한을 확인한 뒤 다시 실행하세요.)"
+  fi
+}
+
 # 릴리스 바이너리를 $1 디렉터리에 내려받아 검증하고,
-# DOWNLOADED_BINARY에 버전 이름 바이너리 경로를 넣습니다.
+# DOWNLOADED_BINARY에 설치된 바이너리 경로를 넣습니다.
+# 설치 폴더에는 고정 이름 바이너리 하나만 둡니다(버전 이름 복사본 없음).
 DOWNLOADED_BINARY=""
 download_release_binary() {
   local dest_dir="$1" arch tag asset base tmp expected actual
@@ -290,12 +314,22 @@ download_release_binary() {
     die "체크섬이 일치하지 않아 설치를 거부합니다: $asset (기대 $expected, 실제 $actual). 다시 내려받거나 --from-source 로 소스 빌드 설치를 쓰세요."
   fi
   log "체크섬 검증 통과: $asset"
-  mkdir -p "$dest_dir"
-  install -m 0755 "$tmp/$asset" "$dest_dir/$asset"
-  install -m 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
-  install -m 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  mkdir -p "$dest_dir" || { rm -rf "$tmp"; die "설치 폴더를 만들 수 없습니다: $dest_dir (쓰기 권한을 확인하세요.)"; }
+  install_file 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  install_file 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
+  # 설치 폴더에 실제로 놓인 바이너리도 체크섬을 다시 확인합니다.
+  actual="$(sha256_of "$dest_dir/sunset-linux-manager")"
+  if [ "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" != "$(printf '%s' "$actual" | tr 'A-F' 'a-f')" ]; then
+    rm -rf "$tmp"
+    die "설치된 바이너리 체크섬이 일치하지 않아 설치를 중단합니다: $dest_dir/sunset-linux-manager (디스크 상태를 확인한 뒤 다시 실행하세요.)"
+  fi
+  # 옛 설치가 남긴 버전 이름 복사본(각 약 12MB)을 정리합니다.
+  local stale
+  for stale in "$dest_dir"/sunset-linux-manager-v*-linux-*; do
+    [ -e "$stale" ] && rm -f "$stale"
+  done
   rm -rf "$tmp"
-  DOWNLOADED_BINARY="$dest_dir/$asset"
+  DOWNLOADED_BINARY="$dest_dir/sunset-linux-manager"
 }
 
 # --- 실행/종료 스크립트 생성 ----------------------------------------------------
@@ -505,7 +539,7 @@ build_from_source() {
 
 if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
   download_release_binary "${OUT_DIR:-$INSTALL_DIR}"
-  log "다운로드 완료: $DOWNLOADED_BINARY (고정 이름 복사본: ${OUT_DIR:-$INSTALL_DIR}/sunset-linux-manager)"
+  log "다운로드 완료: $DOWNLOADED_BINARY"
   echo "$DOWNLOADED_BINARY"
   exit 0
 elif [ "$FORCE_BUILD" -eq 1 ]; then
@@ -679,10 +713,8 @@ set_key "$WORK_DIR/server.env" SEED_DEMO 0
 set_key "$WORK_DIR/server.env" DEMO_MODE 0
 set_key "$WORK_DIR/server.env" AGENT_TOKEN "$TOKEN"
 
-install -m 0600 "$WORK_DIR/agent.env" "$AGENT_ENV.tmp"
-mv "$AGENT_ENV.tmp" "$AGENT_ENV"
-install -m 0600 "$WORK_DIR/server.env" "$SERVER_ENV.tmp"
-mv "$SERVER_ENV.tmp" "$SERVER_ENV"
+install_file 0600 "$WORK_DIR/agent.env" "$AGENT_ENV"
+install_file 0600 "$WORK_DIR/server.env" "$SERVER_ENV"
 if [ -z "$PREFIX" ]; then
   chown root:root "$AGENT_ENV" "$SERVER_ENV"
 fi
@@ -706,16 +738,15 @@ if [ "$BIN_SRC_ABS" = "$BIN_DEST" ]; then
   log "바이너리가 이미 설치 위치에 있습니다: $BIN_DEST"
 else
   if [ -f "$BIN_DEST" ]; then
-    cp -a "$BIN_DEST" "$BIN_DEST.bak"
+    install_file 0755 "$BIN_DEST" "$BIN_DEST.bak"
     log "이전 바이너리를 백업했습니다: $BIN_DEST.bak"
   fi
-  install -m 0755 "$BINARY" "$INSTALL_DIR/.sunset-linux-manager.tmp.$$"
-  mv "$INSTALL_DIR/.sunset-linux-manager.tmp.$$" "$BIN_DEST"
+  install_file 0755 "$BINARY" "$BIN_DEST"
   log "바이너리를 설치했습니다: $BIN_DEST"
 fi
 
 if [ -f "$(dirname "$BINARY")/SHA256SUMS" ] && [ "$(dirname "$BINARY")" != "$INSTALL_DIR" ]; then
-  install -m 0644 "$(dirname "$BINARY")/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
+  install_file 0644 "$(dirname "$BINARY")/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
 fi
 
 # --- systemd 유닛 ------------------------------------------------------------------
@@ -733,7 +764,7 @@ write_unit() {
   local unit="$1" dest="$UNIT_DIR/$1"
   if [ -f "$ROOT/deploy/systemd/$unit" ]; then
     render_unit < "$ROOT/deploy/systemd/$unit" > "$dest.tmp"
-    install -m 0644 "$dest.tmp" "$dest"
+    install_file 0644 "$dest.tmp" "$dest"
     rm -f "$dest.tmp"
     return 0
   fi
@@ -863,9 +894,9 @@ if [ -n "$PREFIX" ] || [ "$SKIP_SYSTEMD" -eq 1 ]; then
   echo "  sudo systemctl daemon-reload"
   echo "  sudo systemctl enable --now sunset-linux-manager-agent.service sunset-linux-manager-server.service"
 else
-  install -m 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
+  install_file 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
     /etc/systemd/system/sunset-linux-manager-agent.service
-  install -m 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
+  install_file 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
     /etc/systemd/system/sunset-linux-manager-server.service
   systemctl daemon-reload
   systemctl enable sunset-linux-manager-agent.service sunset-linux-manager-server.service >/dev/null

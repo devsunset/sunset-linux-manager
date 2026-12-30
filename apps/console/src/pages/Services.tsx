@@ -97,7 +97,7 @@ export default function Services() {
         searching={dq.trim() !== ""} emptyText={t("noServices")} onRetry={reload}
       >
         <div className="table-wrap card">
-          <table className="table">
+          <table className="table cards">
             <thead>
               <tr>
                 <th>{t("serviceUnit")}</th><th>{t("serviceDesc")}</th>
@@ -113,15 +113,15 @@ export default function Services() {
                 const busy = busyUnit === unit;
                 return (
                   <tr key={unit}>
-                    <td className="mono strong"><span className="ellipsis" title={unit}>{unit}</span></td>
-                    <td><span className="ellipsis" title={s.description ?? ""}>{s.description || "—"}</span></td>
-                    <td>
+                    <td className="mono strong" data-label={t("serviceUnit")}><span className="ellipsis" title={unit}>{unit}</span></td>
+                    <td data-label={t("serviceDesc")}><span className="ellipsis" title={s.description ?? ""}>{s.description || "—"}</span></td>
+                    <td data-label={t("serviceState")}>
                       {stateBadge(s)}
-                      {s.subState && s.subState !== state && (
+                      {s.subState && !["running", "active", "inactive", "dead", "exited", "failed", "stopped"].includes(s.subState.toLowerCase()) && (
                         <span className="muted small"> {s.subState}</span>
                       )}
                     </td>
-                    <td>{s.enabled === undefined ? "—"
+                    <td data-label={t("serviceEnabled")}>{s.enabled === undefined ? "—"
                       : (s.enabled === true || s.enabled === "enabled") ? t("on") : t("off")}</td>
                     <td className="actions-col">
                       {canWrite && !running && (

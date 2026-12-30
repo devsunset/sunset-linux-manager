@@ -201,8 +201,10 @@ export default function Dashboard() {
                 {(rx !== undefined || tx !== undefined) && (
                   <div>
                     <dt><Network size={14} /> {t("network")}</dt>
-                    <dd>
-                      {t("netRx")} {fmtBytes(rx)} · {t("netTx")} {fmtBytes(tx)}
+                    <dd className="network-value">
+                      <span className="nowrap">{t("netRx")} {fmtBytes(rx)}</span>
+                      {" · "}
+                      <span className="nowrap">{t("netTx")} {fmtBytes(tx)}</span>
                     </dd>
                   </div>
                 )}
@@ -284,7 +286,7 @@ export default function Dashboard() {
 
 /** Recent CPU/memory history as a dependency-free SVG line chart. */
 function MetricsChart({ history }: { history: HistoryPoint[] }) {
-  const { t } = useApp();
+  const { t, lang } = useApp();
   const W = 560;
   const H = 140;
   const PAD = 28;
@@ -303,7 +305,7 @@ function MetricsChart({ history }: { history: HistoryPoint[] }) {
   const cpuLine = line((p) => p.cpu);
   const memLine = line((p) => p.mem);
   const last = history[history.length - 1];
-  const timeLabel = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const timeLabel = (ms: number) => new Date(ms).toLocaleTimeString(lang === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
   return (
     <div className="metrics-chart">
