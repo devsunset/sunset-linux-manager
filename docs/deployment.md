@@ -26,31 +26,60 @@
 
 ## 1. 호스트 설치 (기본, 실제 리눅스 계정 관리)
 
+설치 방법은 **두 가지**이며 둘 다 완전히 동작합니다.
+
+### 방법 1. 미리 빌드된 바이너리 다운로드 설치 (기본, 권장)
+
+고객 리눅스에 Go/Node가 없어도 됩니다. 아키텍처(amd64/arm64)를
+자동 감지해 GitHub Release 자산
+(`sunset-linux-manager-<버전>-linux-<arch>`)과 `SHA256SUMS`를
+내려받고, 체크섬이 일치할 때만 설치합니다. 불일치하면 거부합니다.
+
 ```bash
 git clone https://github.com/devsunset/sunset-linux-manager.git
 cd sunset-linux-manager
-./full-setup.sh
+./full-setup.sh                  # 최신 릴리스 다운로드 설치
+./full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
 ```
 
-Linux+systemd 환경에서는 소스 빌드부터 설치까지 자동으로 진행합니다
-(설치 단계에서 sudo를 묻습니다). 단계별로 하려면:
+단계별로 하려면:
 
 ```bash
-scripts/build.sh            # 일반 계정으로 빌드 (root 빌드 금지)
-sudo scripts/install.sh     # 바이너리 설치 + systemd 등록 + 헬스 체크
+scripts/install.sh --download-only --out dist
+                                 # 다운로드+체크섬 검증만 (root 불필요)
+sudo scripts/install.sh          # 최신 릴리스 다운로드 설치
+sudo scripts/install.sh --version v1.0.0   # 버전 고정
+sudo scripts/install.sh --binary ./sunset-linux-manager
+                                 # 이미 받은 바이너리 설치
+sudo scripts/install.sh --port 3300     # 포트 지정
+```
+
+릴리스 자산은 태그(`v*`) 푸시 시 GitHub Actions 릴리스 워크플로가
+테스트 통과 후 amd64/arm64 바이너리와 SHA256SUMS를 만들어 올립니다.
+네트워크가 막혀 다운로드에 실패하면 스크립트가 그 사실을 명확히
+알리고 소스 빌드 설치를 안내합니다. 미러를 쓰려면
+`SLM_RELEASE_BASE_URL`/`SLM_RELEASE_API_URL` 환경변수로 주소를
+바꿀 수 있습니다.
+
+### 방법 2. 소스에서 빌드해 설치
+
+Go와 Node.js가 필요합니다. 네트워크가 막힌 환경이나 소스를 직접
+검증해 빌드하려는 경우에 쓰세요.
+
+```bash
+./full-setup.sh --from-source    # 소스 빌드 후 설치
+# 또는 단계별로:
+scripts/build.sh                 # 일반 계정으로 빌드 (root 빌드 금지)
+sudo scripts/install.sh --binary dist/sunset-linux-manager
+sudo scripts/install.sh --from-source   # 빌드+설치를 한 번에
 ```
 
 빌드 산출물은 `dist/sunset-linux-manager-<버전>-linux-<arch>`와
 고정 이름 복사본 `dist/sunset-linux-manager`, 체크섬 `dist/SHA256SUMS`입니다.
 amd64/arm64 동시 빌드는 `scripts/build.sh --arch all`, 버전 지정은
-`--version 1.0.0`입니다. 바이너리만 받아 설치하는 경우에도
+`--version v1.0.0`입니다. 바이너리만 받아 설치하는 경우에도
 `install.sh`와 바이너리 파일만 있으면 됩니다(유닛 내용이 스크립트에
 내장돼 있고, 체크섬 파일이 옆에 있으면 검증합니다).
-
-```bash
-sudo scripts/install.sh --binary ./sunset-linux-manager
-sudo scripts/install.sh --port 3300     # 포트 지정
-```
 
 설치 스크립트가 하는 일:
 
@@ -84,7 +113,7 @@ sudo scripts/install.sh --port 3300     # 포트 지정
 값을 이어받고 파일은 제거합니다. 옛 Node 배포 디렉터리
 (`/opt/sunset-linux-manager`)는 자동으로 지우지 않으니, 바이너리 설치가
 정상 동작하는 것을 확인한 뒤 수동으로 삭제하세요.
-업그레이드도 같은 절차입니다(새 바이너리 빌드 후 `install.sh` 재실행).
+업그레이드도 같은 절차입니다(최신 릴리스 다운로드 또는 새 바이너리 빌드 후 `install.sh` 재실행).
 문제가 생기면 `/usr/local/bin/sunset-linux-manager.bak`으로 되돌리고
 서비스를 재시작하세요.
 

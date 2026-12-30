@@ -86,32 +86,53 @@
 
 ## 설치 (리눅스 호스트, 권장)
 
-단일 바이너리를 `/usr/local/bin`에 설치하고 systemd 서비스 2개
-(serve 비특권, agent root)로 등록합니다.
+설치 방법은 **두 가지**이며 둘 다 완전히 동작합니다.
+어느 쪽이든 단일 바이너리를 `/usr/local/bin`에 설치하고 systemd
+서비스 2개(serve 비특권, agent root)로 등록합니다.
+
+### 방법 1. 미리 빌드된 바이너리 다운로드 설치 (기본, 권장)
+
+고객 리눅스에 Go/Node가 없어도 됩니다. 아키텍처(amd64/arm64)를
+자동 감지해 GitHub Release 자산을 내려받고, SHA256 체크섬이
+일치할 때만 설치합니다.
 
 ```bash
 git clone https://github.com/devsunset/sunset-linux-manager.git
 cd sunset-linux-manager
-./full-setup.sh
+./full-setup.sh                  # 최신 릴리스 다운로드 설치
+./full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
 ```
 
-Linux+systemd 환경에서는 소스 빌드부터 호스트 설치까지 자동으로
-진행합니다. 접속은 <http://localhost:3300> (loopback 전용 바인딩),
+### 방법 2. 소스에서 빌드해 설치
+
+Go와 Node.js가 필요합니다. 네트워크가 막힌 환경이나 소스를
+직접 검증해 빌드하려는 경우에 쓰세요.
+
+```bash
+./full-setup.sh --from-source    # 소스 빌드 후 설치
+```
+
+두 방법 모두 접속은 <http://localhost:3300> (loopback 전용 바인딩),
 관리자는 `admin` / 설치 완료 안내에 **한 번만 표시되는 무작위 비밀번호**입니다.
 로그인 후 즉시 변경하세요. 데모 계정은 만들지 않습니다.
 
 바이너리를 직접 다루려면:
 
 ```bash
-scripts/build.sh                 # dist/sunset-linux-manager (+ SHA256SUMS)
-sudo scripts/install.sh          # 설치·재설치(멱등, 기존 비밀값 보존)
+scripts/install.sh --download-only --out dist
+                                 # 릴리스 바이너리만 다운로드+체크섬 검증
+sudo scripts/install.sh          # 최신 릴리스 다운로드 설치(멱등)
+sudo scripts/install.sh --version v1.0.0   # 버전 고정 다운로드 설치
+sudo scripts/install.sh --from-source      # 소스 빌드 설치
+scripts/build.sh                 # 개발자용: dist/ 바이너리 빌드 (+ SHA256SUMS)
 sudo scripts/uninstall.sh        # 제거(데이터·설정 보존), --purge는 전부 제거
 ```
 
 설치 스크립트는 전용 비특권 계정 생성, 데이터/소켓 디렉터리와 권한,
 무작위 토큰·관리자 비밀번호 생성(환경 파일 0600), systemd 유닛 등록,
-헬스 체크까지 수행합니다. amd64/arm64 크로스 빌드는
-`scripts/build.sh --arch all` 입니다.
+헬스 체크까지 수행합니다. 릴리스 자산은 태그(`v*`) 푸시 시
+GitHub Actions가 테스트 통과 후 amd64/arm64 바이너리와
+SHA256SUMS를 만들어 올립니다.
 
 ### 체험·평가 (가상 계정 mock)
 
@@ -173,6 +194,8 @@ React + Vite + xterm.js(콘솔), SQLite(WAL).
   188.2→62.9ms, 메모리(RSS 합계) 약 296MB→약 34MB, 배포 크기는
   Node 운영 의존성 약 135MB와 런타임이 필요하던 것에서 단일
   바이너리 약 13MB로 줄었습니다.
+- 릴리스 바이너리 다운로드 설치(체크섬 검증·버전 고정·불일치 거부)와
+  소스 빌드 설치(`--from-source`) 두 경로 모두 실측 검증했습니다.
 - 미검증: 실제 Linux 호스트 계정 변경(host 모드), 실제 systemd 호스트
   설치·서비스 제어, 사용자 PC full-setup 실행, 실기기 표시,
   Kubernetes 실클러스터 배포와 TLS 종단 구성

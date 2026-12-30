@@ -1,0 +1,164 @@
+name: Release
+# 태그(v*)를 푸시하면 테스트를 통과한 뒤 amd64/arm64 바이너리와
+# SHA256SUMS를 GitHub Release 자산으로 올립니다.
+# 고객은 이 자산을 내려받아 설치합니다(Go/Node 불필요).
+# 소스 빌드 설치(--from-source)도 그대로 동작합니다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리스할 태그 (예: v1.0.0)"
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  GOTOOLCHAIN: local
+jobs:
+  test:
+    name: 릴리스 전 테스트
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: go vet·테스트
+        run: |
+          go vet ./...
+          go test ./... -count=1
+      - name: 콘솔 검사
+        run: |
+          npm ci --no-audit --no-fund
+          npm audit --omit=dev --audit-level=high
+          npm run typecheck --workspaces --if-present
+          npm run lint --workspaces --if-present
+          npm test --workspaces --if-present
+      - name: secret scan (기본 비밀번호·옛 명칭 부재 포함)
+        run: bash scripts/secret-scan.sh
+      - name: ShellCheck (설치·다운로드 스크립트)
+        run: |
+          sudo apt-get update && sudo apt-get install -y shellcheck
+          shellcheck --severity=warning \
+            full-setup.sh \
+            scripts/build.sh \
+            scripts/install.sh \
+            scripts/uninstall.sh \
+            scripts/smoke-test.sh
+
+  release:
+    name: 바이너리 빌드·릴리스 자산 업로드
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: 태그 확인
+        id: tag
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "태그 형식이 올바르지 않습니다: $TAG (예: v1.0.0)" >&2; exit 1 ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "릴리스 태그: $TAG"
+      - run: npm ci --no-audit --no-fund
+      - name: amd64/arm64 바이너리 빌드 (콘솔 embed, 버전 주입)
+        run: |
+          bash scripts/build.sh --arch all --version "${{ steps.tag.outputs.tag }}"
+          ls -l dist/
+          (cd dist && sha256sum -c SHA256SUMS)
+          file dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-amd64 | grep -q 'x86-64'
+          file dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-arm64 | grep -q 'ARM aarch64'
+          ./dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-amd64 version \
+            | grep -q '${{ steps.tag.outputs.tag }}'
+      - name: 바이너리 스모크 (빈 상태 기동→헬스→로그인)
+        run: |
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
+          WORK="$(mktemp -d)"
+          mkdir -p "$WORK/data/files" "$WORK/run"
+          BIN="./dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-amd64"
+          AGENT_MODE=mock AGENT_SOCKET="$WORK/run/agent.sock" \
+            AGENT_STATE_FILE="$WORK/data/agent-state.json" \
+            "$BIN" agent > "$WORK/agent.log" 2>&1 &
+          echo $! > "$WORK/agent.pid"
+          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+            FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
+            ADMIN_USERNAME=admin SEED_DEMO=0 DEMO_MODE=0 \
+            "$BIN" serve > "$WORK/server.log" 2>&1 &
+          echo $! > "$WORK/server.pid"
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            sleep 2
+          done
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
+      - name: GitHub Release 생성·자산 업로드
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          SUNSET Linux Manager $TAG
+
+          ## 설치 방법 (둘 다 됩니다)
+
+          ### 1. 미리 빌드된 바이너리 다운로드 설치 (기본, 권장)
+          고객 리눅스에 Go/Node가 없어도 됩니다. 체크섬을 검증한 뒤 설치합니다.
+
+          \`\`\`bash
+          git clone https://github.com/devsunset/sunset-linux-manager.git
+          cd sunset-linux-manager
+          ./full-setup.sh                 # 최신 릴리스 다운로드 설치
+          ./full-setup.sh --version $TAG  # 이 버전으로 고정 설치
+          \`\`\`
+
+          ### 2. 소스에서 빌드해 설치
+          Go와 Node.js가 필요합니다.
+
+          \`\`\`bash
+          ./full-setup.sh --from-source
+          \`\`\`
+
+          자산: amd64/arm64 정적 바이너리와 SHA256SUMS 체크섬 파일입니다.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/sunset-linux-manager-$TAG-linux-amd64" \
+              "dist/sunset-linux-manager-$TAG-linux-arm64" \
+              dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" \
+              "dist/sunset-linux-manager-$TAG-linux-amd64" \
+              "dist/sunset-linux-manager-$TAG-linux-arm64" \
+              dist/SHA256SUMS \
+              --title "SUNSET Linux Manager $TAG" \
+              --notes-file /tmp/release-notes.md \
+              --verify-tag
+          fi
+          gh release view "$TAG"

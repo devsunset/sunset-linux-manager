@@ -40,6 +40,11 @@
 - [x] 문서: README·architecture·deployment·security·guide·api-contract·
       legacy-analysis를 바이너리 설치 기준으로 현행화, docs/licenses.md에
       Go·npm 의존성 실제 목록 기입(검사 스크립트 출력과 일치 확인)
+- [x] 미리 빌드된 바이너리 배포: 태그(v*) 푸시 시 테스트 통과 후
+      amd64/arm64+SHA256SUMS를 GitHub Release 자산으로 올리는 릴리스
+      워크플로, 기본 설치를 릴리스 다운로드+체크섬 검증으로 전환
+      (아키텍처 자동 감지, --version 고정, 불일치 거부), 소스 빌드
+      설치(--from-source)도 명시 옵션으로 유지. 두 경로 모두 실측 검증
 
 ## 미검증 (정직하게)
 

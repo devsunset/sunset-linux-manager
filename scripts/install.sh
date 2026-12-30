@@ -2,11 +2,22 @@
 # SUNSET Linux Manager 리눅스 호스트 설치 (단일 바이너리 + systemd)
 #
 # 사용법:
-#   sudo scripts/install.sh                 바이너리를 찾아 설치
+#   sudo scripts/install.sh                 최신 릴리스 바이너리를 내려받아 설치 (기본)
+#   sudo scripts/install.sh --version v1.0.0  특정 릴리스 버전 고정 설치
+#   sudo scripts/install.sh --from-source   소스에서 빌드한 뒤 설치 (Go+Node 필요)
 #   sudo scripts/install.sh --binary PATH   지정한 바이너리 설치
-#   sudo scripts/install.sh --build         소스에서 빌드한 뒤 설치
 #   sudo scripts/install.sh --port 3300     콘솔 포트 지정 (기본 3300)
 #   sudo scripts/install.sh --skip-systemd  파일만 설치 (서비스 등록 생략)
+#   scripts/install.sh --download-only --out dist
+#                                           설치 없이 릴리스 바이너리만 내려받아
+#                                           체크섬 검증 후 dist/ 에 둠 (root 불필요)
+#
+# 기본 다운로드 설치는 고객 리눅스에 Go/Node가 없어도 됩니다.
+# 아키텍처(amd64/arm64)를 자동 감지해 GitHub Release 자산을 내려받고,
+# SHA256SUMS 체크섬이 일치할 때만 설치합니다. 네트워크가 막힌 환경에서는
+# --from-source 로 소스 빌드 설치를 쓰세요.
+# 환경변수: SLM_VERSION(버전 고정), SLM_RELEASE_BASE_URL(미러 주소),
+#           SLM_RELEASE_API_URL(최신 릴리스 조회 주소)
 #
 # 하는 일:
 #   - 바이너리를 /usr/local/bin/sunset-linux-manager 에 설치 (0755)
@@ -51,6 +62,12 @@ BINARY=""
 FORCE_BUILD=0
 SKIP_SYSTEMD=0
 PORT=""
+VERSION="${SLM_VERSION:-}"
+DOWNLOAD_ONLY=0
+OUT_DIR=""
+DOWNLOAD_TMP=""
+RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-linux-manager/releases}"
+RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
 
 usage() { grep '^# ' "$0" | sed 's/^# //'; }
 log() { echo "[install] $*"; }
@@ -61,7 +78,12 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --binary) [ $# -ge 2 ] || die "--binary 값이 필요합니다."; BINARY="$2"; shift 2 ;;
     --binary=*) BINARY="${1#--binary=}"; shift ;;
-    --build) FORCE_BUILD=1; shift ;;
+    --build|--from-source) FORCE_BUILD=1; shift ;;
+    --version) [ $# -ge 2 ] || die "--version 값이 필요합니다."; VERSION="$2"; shift 2 ;;
+    --version=*) VERSION="${1#--version=}"; shift ;;
+    --download-only) DOWNLOAD_ONLY=1; shift ;;
+    --out) [ $# -ge 2 ] || die "--out 값이 필요합니다."; OUT_DIR="$2"; shift 2 ;;
+    --out=*) OUT_DIR="${1#--out=}"; shift ;;
     --port) [ $# -ge 2 ] || die "--port 값이 필요합니다."; PORT="$2"; shift 2 ;;
     --port=*) PORT="${1#--port=}"; shift ;;
     --skip-systemd) SKIP_SYSTEMD=1; shift ;;
@@ -85,7 +107,19 @@ case "$PREFIX" in
   *) die "SLM_INSTALL_ROOT는 절대 경로여야 합니다: $PREFIX" ;;
 esac
 
-if [ -z "$PREFIX" ]; then
+if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
+  [ -z "$BINARY" ] || die "--download-only 와 --binary 는 함께 쓸 수 없습니다."
+  [ "$FORCE_BUILD" -eq 0 ] || die "--download-only 와 --from-source 는 함께 쓸 수 없습니다."
+  [ -z "$PORT" ] || die "--download-only 와 --port 는 함께 쓸 수 없습니다."
+elif [ -n "$BINARY" ] && [ "$FORCE_BUILD" -eq 1 ]; then
+  die "--binary 와 --from-source 는 함께 쓸 수 없습니다."
+elif [ -n "$BINARY" ] && [ -n "$VERSION" ]; then
+  die "--binary 와 --version 은 함께 쓸 수 없습니다. 지정한 바이너리를 그대로 설치합니다."
+elif [ "$FORCE_BUILD" -eq 1 ] && [ -n "$VERSION" ]; then
+  die "--from-source 와 --version 은 함께 쓸 수 없습니다. 소스 빌드 버전은 체크아웃 상태로 정해집니다."
+fi
+
+if [ -z "$PREFIX" ] && [ "$DOWNLOAD_ONLY" -eq 0 ]; then
   [ "$(uname -s)" = "Linux" ] || die "리눅스 호스트 전용입니다. Windows/macOS 체험은 full-setup.bat 또는 Podman 구성을 쓰세요(docs/deployment.md)."
   [ "$(id -u)" -eq 0 ] || die "root 권한이 필요합니다: sudo $0"
   if [ "$SKIP_SYSTEMD" -eq 0 ]; then
@@ -112,25 +146,123 @@ random_secret() {
   fi
 }
 
-# --- 바이너리 확보 -------------------------------------------------------------
-find_binary() {
-  local arch candidate
-  arch="$(host_arch)"
-  for candidate in \
-    "$ROOT/dist/sunset-linux-manager" \
-    "$ROOT/sunset-linux-manager" \
-    "./sunset-linux-manager" \
-    "$SCRIPT_DIR/sunset-linux-manager"; do
-    if [ -f "$candidate" ]; then echo "$candidate"; return 0; fi
-  done
-  if [ -n "$arch" ]; then
-    for candidate in "$ROOT"/dist/sunset-linux-manager-*-linux-"$arch"; do
-      if [ -f "$candidate" ]; then echo "$candidate"; return 0; fi
-    done
+# --- 릴리스 바이너리 다운로드 ---------------------------------------------------
+# 기본 설치 경로입니다. 고객 리눅스에 Go/Node가 없어도 됩니다.
+# 체크섬이 일치하지 않으면 설치를 거부합니다.
+fetch_file() {
+  # $1=URL $2=저장 경로. 실패하면 0이 아닌 값으로 돌아갑니다.
+  local url="$1" dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 \
+      -A "sunset-linux-manager-installer" -o "$dest.tmp" "$url" \
+      && mv "$dest.tmp" "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --tries=3 --timeout=30 \
+      --header="User-Agent: sunset-linux-manager-installer" \
+      -O "$dest.tmp" "$url" && mv "$dest.tmp" "$dest"
+  else
+    die "다운로드에 curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하거나, --from-source 로 소스 빌드 설치를 쓰세요."
   fi
-  return 1
 }
 
+fetch_stdout() {
+  # $1=URL. 본문을 표준출력으로 냅니다.
+  local url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 \
+      -A "sunset-linux-manager-installer" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --tries=3 --timeout=30 \
+      --header="User-Agent: sunset-linux-manager-installer" -O - "$url"
+  else
+    die "다운로드에 curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+}
+
+normalize_version() {
+  # $1=입력 버전(1.0.0 또는 v1.0.0) -> v1.0.0 형태를 출력합니다.
+  local v="$1"
+  case "$v" in v*) ;; *) v="v$v" ;; esac
+  case "$v" in
+    v[0-9]*.[0-9]*.[0-9]*)
+      case "$v" in
+        *[!0-9A-Za-z.+-]*) die "버전 형식이 올바르지 않습니다: $1 (예: v1.0.0)" ;;
+      esac
+      ;;
+    *) die "버전 형식이 올바르지 않습니다: $1 (예: v1.0.0)" ;;
+  esac
+  echo "$v"
+}
+
+resolve_release_tag() {
+  if [ -n "$VERSION" ]; then
+    normalize_version "$VERSION"
+    return 0
+  fi
+  local body tag
+  body="$(fetch_stdout "$RELEASE_API_URL")" \
+    || die "최신 릴리스 정보를 가져오지 못했습니다($RELEASE_API_URL). 네트워크·프록시를 확인하거나, --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  tag="$(printf '%s' "$body" \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | head -n 1)"
+  [ -n "$tag" ] \
+    || die "최신 릴리스 태그를 찾지 못했습니다. --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  normalize_version "$tag"
+}
+
+sha256_of() {
+  # $1=파일 -> 소문자 hex 체크섬
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else
+    die "체크섬 검증에 sha256sum/shasum/openssl 중 하나가 필요합니다."
+  fi
+}
+
+# 릴리스 바이너리를 $1 디렉터리에 내려받아 검증하고,
+# DOWNLOADED_BINARY에 버전 이름 바이너리 경로를 넣습니다.
+DOWNLOADED_BINARY=""
+download_release_binary() {
+  local dest_dir="$1" arch tag asset base tmp expected actual
+  arch="$(host_arch)"
+  [ -n "$arch" ] || die "지원하지 않는 아키텍처입니다: $(uname -m) (amd64/arm64만 릴리스 바이너리를 제공합니다). --from-source 로 소스 빌드 설치를 쓰세요."
+  tag="$(resolve_release_tag)"
+  asset="sunset-linux-manager-$tag-linux-$arch"
+  base="${RELEASE_BASE_URL%/}/download/$tag"
+  tmp="$(mktemp -d)"
+  log "릴리스 바이너리를 내려받습니다: $asset ($tag)"
+  if ! fetch_file "$base/$asset" "$tmp/$asset"; then
+    rm -rf "$tmp"
+    die "릴리스 바이너리 다운로드에 실패했습니다: $base/$asset 네트워크·프록시를 확인하거나, --version 으로 다른 버전을 지정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  if ! fetch_file "$base/SHA256SUMS" "$tmp/SHA256SUMS"; then
+    rm -rf "$tmp"
+    die "체크섬 파일 다운로드에 실패했습니다: $base/SHA256SUMS 체크섬을 검증할 수 없어 설치를 중단합니다. 네트워크를 확인하거나 --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  expected="$(awk -v n="$asset" '$2 == n || $2 == "*" n {print $1; exit}' "$tmp/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    rm -rf "$tmp"
+    die "SHA256SUMS에 $asset 항목이 없습니다. 설치를 거부합니다."
+  fi
+  actual="$(sha256_of "$tmp/$asset")"
+  if [ "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" != "$(printf '%s' "$actual" | tr 'A-F' 'a-f')" ]; then
+    rm -rf "$tmp"
+    die "체크섬이 일치하지 않아 설치를 거부합니다: $asset (기대 $expected, 실제 $actual). 다시 내려받거나 --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  log "체크섬 검증 통과: $asset"
+  mkdir -p "$dest_dir"
+  install -m 0755 "$tmp/$asset" "$dest_dir/$asset"
+  install -m 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
+  install -m 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  rm -rf "$tmp"
+  DOWNLOADED_BINARY="$dest_dir/$asset"
+}
+
+# --- 바이너리 확보 -------------------------------------------------------------
 build_from_source() {
   [ -f "$ROOT/scripts/build.sh" ] || die "빌드 스크립트가 없습니다: $ROOT/scripts/build.sh (바이너리를 --binary 로 지정하세요)"
   local arch
@@ -153,15 +285,19 @@ build_from_source() {
   fi
 }
 
-if [ "$FORCE_BUILD" -eq 1 ]; then
+if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
+  download_release_binary "${OUT_DIR:-$ROOT/dist}"
+  log "다운로드 완료: $DOWNLOADED_BINARY (고정 이름 복사본: ${OUT_DIR:-$ROOT/dist}/sunset-linux-manager)"
+  echo "$DOWNLOADED_BINARY"
+  exit 0
+elif [ "$FORCE_BUILD" -eq 1 ]; then
   build_from_source
   BINARY="$ROOT/dist/sunset-linux-manager"
 elif [ -z "$BINARY" ]; then
-  if ! BINARY="$(find_binary)"; then
-    log "설치할 바이너리를 찾지 못해 소스 빌드를 시도합니다."
-    build_from_source
-    BINARY="$ROOT/dist/sunset-linux-manager"
-  fi
+  # 기본 경로: 미리 빌드된 릴리스 바이너리 다운로드 (Go/Node 불필요)
+  DOWNLOAD_TMP="$(mktemp -d)"
+  download_release_binary "$DOWNLOAD_TMP"
+  BINARY="$DOWNLOADED_BINARY"
 fi
 [ -f "$BINARY" ] || die "바이너리를 찾을 수 없습니다: $BINARY"
 [ -x "$BINARY" ] || chmod 0755 "$BINARY" 2>/dev/null || die "바이너리에 실행 권한이 없습니다: $BINARY"
@@ -253,7 +389,7 @@ fi
 # --- 환경 파일 쓰기 (수동 설정 보존, 빠진 키만 보완) ------------------------------
 # 작업 사본을 만들어 키를 맞춘 뒤 0600으로 원자적으로 교체합니다.
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; if [ -n "$DOWNLOAD_TMP" ]; then rm -rf "$DOWNLOAD_TMP"; fi' EXIT
 
 set_key() {
   # $1=file $2=key $3=value (기존 값 교체, 없으면 추가)

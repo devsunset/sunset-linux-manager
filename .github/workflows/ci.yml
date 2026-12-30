@@ -223,6 +223,37 @@ jobs:
           test ! -e "$WORK/prefix/etc/sunset-linux-manager"
           echo "설치·제거 접두사 스모크 통과"
 
+      - name: 릴리스 다운로드 설치 검사 (가짜 릴리스 서버, 체크섬 불일치 거부)
+        run: |
+          WORK="$(mktemp -d)"
+          mkdir -p "$WORK/release/download/v9.9.9"
+          printf '#!/bin/sh\necho "sunset-linux-manager v9.9.9"\n' \
+            > "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
+          chmod 0755 "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
+          (cd "$WORK/release/download/v9.9.9" && \
+            sha256sum sunset-linux-manager-v9.9.9-linux-amd64 > SHA256SUMS)
+          printf '{"tag_name":"v9.9.9"}' > "$WORK/release/latest.json"
+          python3 -m http.server 18765 --directory "$WORK/release" \
+            > "$WORK/http.log" 2>&1 &
+          echo $! > "$WORK/http.pid"
+          sleep 2
+          export SLM_RELEASE_BASE_URL="http://127.0.0.1:18765"
+          export SLM_RELEASE_API_URL="http://127.0.0.1:18765/latest.json"
+          # 최신 릴리스 조회 + 다운로드 + 체크섬 검증
+          bash scripts/install.sh --download-only --out "$WORK/out"
+          test -x "$WORK/out/sunset-linux-manager"
+          "$WORK/out/sunset-linux-manager" | grep -q 'v9.9.9'
+          # 버전 고정 다운로드
+          bash scripts/install.sh --download-only --out "$WORK/out2" --version 9.9.9
+          test -x "$WORK/out2/sunset-linux-manager-v9.9.9-linux-amd64"
+          # 체크섬 불일치 시 거부
+          printf 'tampered' >> "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
+          if bash scripts/install.sh --download-only --out "$WORK/out3" --version v9.9.9; then
+            echo "체크섬 불일치인데 다운로드가 통과했습니다." >&2; exit 1
+          fi
+          kill "$(cat "$WORK/http.pid")" || true
+          echo "릴리스 다운로드 검사 통과"
+
   container:
     name: 컨테이너 이미지·스택 스모크 (보조 경로)
     runs-on: ubuntu-latest

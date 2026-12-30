@@ -2,8 +2,10 @@
 # SUNSET Linux Manager 원클릭 셋업 (단일 바이너리 방식)
 #
 # 기본 설치는 리눅스 호스트에 바이너리를 직접 설치하는 방식입니다.
-# 이 스크립트는 소스에서 바이너리를 빌드(scripts/build.sh)한 뒤
-# 환경에 맞는 방식으로 실행합니다.
+# 바이너리를 얻는 방법은 두 가지이며 둘 다 완전히 동작합니다.
+#   기본: 미리 빌드된 릴리스 바이너리 다운로드 + 체크섬 검증
+#         (고객 리눅스에 Go/Node가 없어도 됩니다)
+#   --from-source: 소스에서 직접 빌드 (Go+Node 필요)
 #
 #   ./full-setup.sh            Linux+systemd: 호스트 설치(scripts/install.sh,
 #                              실제 리눅스 계정 관리, sudo 필요)
@@ -18,7 +20,9 @@
 #   ./full-setup.sh --reset    로컬/Podman 데이터와 .env를 지우고 새로 설치
 #                              (확인 프롬프트 기본값은 취소입니다)
 #   ./full-setup.sh --yes      확인 프롬프트 없이 진행(--reset과 함께)
-#   ./full-setup.sh --skip-build  빌드 생략 (dist/ 바이너리 재사용)
+#   ./full-setup.sh --from-source  소스에서 빌드해 설치 (기본은 릴리스 다운로드)
+#   ./full-setup.sh --version v1.0.0  다운로드할 릴리스 버전 고정
+#   ./full-setup.sh --skip-build  다운로드/빌드 생략 (dist/ 바이너리 재사용)
 #   ./full-setup.sh --port N   콘솔 포트 지정 (기본 3300)
 #
 # 공통 원칙:
@@ -41,6 +45,8 @@ RESET=0
 DEMO=0
 STOP=0
 SKIP_BUILD=0
+FROM_SOURCE=0
+VERSION="${SLM_VERSION:-}"
 MODE=""
 PORT=""
 COMPOSE=()
@@ -53,6 +59,9 @@ while [ $# -gt 0 ]; do
     --demo) DEMO=1 ;;
     --stop) STOP=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
+    --from-source) FROM_SOURCE=1 ;;
+    --version) [ $# -ge 2 ] || { echo "--version 값이 필요합니다." >&2; exit 2; }; VERSION="$2"; shift ;;
+    --version=*) VERSION="${1#--version=}" ;;
     --local) MODE="local" ;;
     --host) MODE="host" ;;
     --podman) MODE="podman" ;;
@@ -77,6 +86,13 @@ if [ -n "$PORT" ]; then
   if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     die "--port 범위는 1~65535입니다: $PORT"
   fi
+fi
+
+if [ "$FROM_SOURCE" -eq 1 ] && [ -n "$VERSION" ]; then
+  die "--from-source 와 --version 은 함께 쓸 수 없습니다. 소스 빌드 버전은 체크아웃 상태로 정해집니다."
+fi
+if [ "$SKIP_BUILD" -eq 1 ] && { [ "$FROM_SOURCE" -eq 1 ] || [ -n "$VERSION" ]; }; then
+  die "--skip-build 는 기존 dist/ 바이너리 재사용이라 --from-source/--version 과 함께 쓸 수 없습니다."
 fi
 
 random_secret() {
@@ -241,15 +257,28 @@ confirm_reset() {
   fi
 }
 
-build_binary() {
+obtain_binary() {
+  # 바이너리 확보: 기본은 릴리스 다운로드, --from-source면 소스 빌드,
+  # --skip-build면 기존 dist/ 재사용. 결과는 dist/sunset-linux-manager.
   if [ "$SKIP_BUILD" -eq 1 ]; then
     [ -x "$ROOT/dist/sunset-linux-manager" ] \
-      || die "--skip-build 인데 dist/sunset-linux-manager 가 없습니다. 먼저 scripts/build.sh 로 빌드하세요."
-    log "빌드를 건너뜁니다. 기존 바이너리: $("$ROOT/dist/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
+      || die "--skip-build 인데 dist/sunset-linux-manager 가 없습니다. 먼저 다운로드하거나 scripts/build.sh 로 빌드하세요."
+    log "기존 바이너리를 재사용합니다: $("$ROOT/dist/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
     return 0
   fi
-  log "단일 바이너리를 빌드합니다(scripts/build.sh)..."
-  bash "$ROOT/scripts/build.sh" || die "빌드에 실패했습니다. Go와 Node.js가 설치돼 있는지 확인하세요."
+  if [ "$FROM_SOURCE" -eq 1 ]; then
+    log "소스에서 단일 바이너리를 빌드합니다(scripts/build.sh)..."
+    bash "$ROOT/scripts/build.sh" || die "소스 빌드에 실패했습니다. Go와 Node.js가 설치돼 있는지 확인하세요. 빌드 없이 설치하려면 옵션 없이 실행해 릴리스 바이너리를 내려받으세요."
+    return 0
+  fi
+  log "미리 빌드된 릴리스 바이너리를 내려받습니다(체크섬 검증 포함)..."
+  if [ -n "$VERSION" ]; then
+    bash "$ROOT/scripts/install.sh" --download-only --out "$ROOT/dist" --version "$VERSION" \
+      || die "릴리스 다운로드에 실패했습니다. 네트워크를 확인하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  else
+    bash "$ROOT/scripts/install.sh" --download-only --out "$ROOT/dist" \
+      || die "릴리스 다운로드에 실패했습니다. 네트워크를 확인하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
 }
 
 # --- 호스트 설치 모드 ------------------------------------------------------------
@@ -273,14 +302,20 @@ run_host() {
     return 0
   fi
   if [ "$(id -u)" -eq 0 ]; then
-    # root 빌드 금지: install.sh가 sudo 호출 계정으로 빌드합니다.
     if [ "$SKIP_BUILD" -eq 1 ]; then
+      obtain_binary
       bash "$ROOT/scripts/install.sh" --binary "$ROOT/dist/sunset-linux-manager" ${PORT:+--port "$PORT"}
+    elif [ "$FROM_SOURCE" -eq 1 ]; then
+      # root 빌드 금지: install.sh가 sudo 호출 계정으로 빌드합니다.
+      bash "$ROOT/scripts/install.sh" --from-source ${PORT:+--port "$PORT"}
+    elif [ -n "$VERSION" ]; then
+      bash "$ROOT/scripts/install.sh" --version "$VERSION" ${PORT:+--port "$PORT"}
     else
-      bash "$ROOT/scripts/install.sh" --build ${PORT:+--port "$PORT"}
+      bash "$ROOT/scripts/install.sh" ${PORT:+--port "$PORT"}
     fi
   else
-    build_binary
+    # 다운로드/빌드는 일반 계정으로 하고, 설치만 sudo로 합니다.
+    obtain_binary
     log "호스트에 설치합니다(sudo scripts/install.sh)..."
     sudo bash "$ROOT/scripts/install.sh" --binary "$ROOT/dist/sunset-linux-manager" ${PORT:+--port "$PORT"}
   fi
@@ -335,7 +370,7 @@ run_local() {
     rm -f "$ENV_FILE"
     log "로컬 데이터와 .env를 지웠습니다."
   fi
-  build_binary
+  obtain_binary
   ensure_env
 
   mkdir -p "$LOCAL_DIR/data/files" "$LOCAL_DIR/run" "$LOCAL_DIR/logs"
@@ -448,6 +483,9 @@ restart_machine() {
 }
 
 run_podman() {
+  if [ "$FROM_SOURCE" -eq 1 ] || [ -n "$VERSION" ]; then
+    warn "Podman 보조 경로는 컨테이너 이미지 빌드 방식이라 --from-source/--version 옵션을 적용하지 않습니다."
+  fi
   ensure_podman
   ensure_compose
   if [ "$STOP" -eq 1 ]; then
