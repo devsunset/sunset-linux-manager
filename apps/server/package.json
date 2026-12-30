@@ -2,7 +2,7 @@
   "dependencies": {
     "@fastify/cookie": "11.1.6",
     "@fastify/multipart": "10.1.10",
-    "@fastify/websocket": "11.2.0",
+    "@fastify/websocket": "11.3.8",
     "@sunset-linux/shared": "*",
     "bcryptjs": "3.0.3",
     "fastify": "5.12.10",
