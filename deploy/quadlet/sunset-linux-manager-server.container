@@ -15,7 +15,7 @@ Exec=serve
 User=1000:1000
 # 기본 loopback 전용입니다. 외부 공개 시 TLS 리버스 프록시를 앞단에 두고
 # 그 프록시만 이 포트에 닿게 하세요. 0.0.0.0으로 직접 열지 마세요.
-PublishPort=127.0.0.1:3300:3300
+PublishPort=127.0.0.1:8282:8282
 Volume=sunset-linux-manager-server-data.volume:/data
 Volume=/run/sunset-linux-manager:/run/slm
 # server.env에는 SEED_DEMO=0, 무작위 ADMIN_PASSWORD/AGENT_TOKEN이 있어야 합니다
@@ -34,7 +34,7 @@ ReadOnly=true
 Tmpfs=/tmp
 Memory=1g
 PidsLimit=512
-HealthCmd=wget -q -O /dev/null http://127.0.0.1:3300/api/health
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:8282/api/health
 HealthInterval=15s
 HealthTimeout=5s
 HealthRetries=5

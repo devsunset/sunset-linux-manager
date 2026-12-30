@@ -14,7 +14,13 @@ export interface AgentInfo { mode: string; ok: boolean; version?: string }
 export interface SiteSettings { siteName: string; terminalEnabled: boolean; sessionHours?: number }
 
 export interface MeResponse { user: ConsoleUser; agent: AgentInfo; settings: SiteSettings }
-export interface AuthConfig { demoMode: boolean }
+export interface AuthConfig {
+  demoMode: boolean;
+  siteName?: string;
+  terminalEnabled?: boolean;
+  defaultLanguage?: string;
+  defaultSkin?: string;
+}
 
 export interface AuditItem {
   id: string | number; at: string; actor: string; action: string;

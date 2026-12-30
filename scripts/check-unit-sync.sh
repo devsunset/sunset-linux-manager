@@ -15,8 +15,8 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 # 단독 설치 흉내: host-install.sh만 있는 디렉터리에서 실행합니다.
 mkdir -p "$WORK_DIR/standalone" "$WORK_DIR/prefix"
 cp -a "$ROOT/scripts/host-install.sh" "$WORK_DIR/standalone/host-install.sh"
-# 접두사 모드에서는 바이너리를 실행하지 않으므로 더미 파일로 충분합니다.
-printf '#!/bin/sh\necho dummy\n' > "$WORK_DIR/standalone/sunset-linux-manager"
+# 접두사 모드에서는 config 명령만 흉내 내는 더미 바이너리로 충분합니다.
+cp -a "$ROOT/scripts/dummy-binary.sh" "$WORK_DIR/standalone/sunset-linux-manager"
 chmod 0755 "$WORK_DIR/standalone/sunset-linux-manager"
 
 SLM_INSTALL_ROOT="$WORK_DIR/prefix" \

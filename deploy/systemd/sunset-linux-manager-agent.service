@@ -13,7 +13,7 @@ Group=sunset-manager
 # agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
 EnvironmentFile="@INSTALL_DIR@/config/agent.env"
 WorkingDirectory=@INSTALL_DIR@
-ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
 RestartSec=3
 UMask=0007

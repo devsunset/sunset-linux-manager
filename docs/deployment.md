@@ -8,7 +8,7 @@
 
 | 구분 | 데모 계정 | 바인딩 | 용도 |
 |---|---|---|---|
-| 호스트 설치 (`./install.sh` 또는 `sudo scripts/host-install.sh`) | 없음 (`SEED_DEMO=0` 고정) | loopback 전용 | 실제 리눅스 계정 관리 (기본) |
+| 호스트 설치 (`./install.sh` 또는 `sudo scripts/host-install.sh`) | 없음 (`seedDemo=false` 고정) | loopback 전용 | 실제 리눅스 계정 관리 (기본) |
 | 로컬 실행 (`./install.sh --local`) | 없음 (기본) | loopback 전용 | 가상 계정(mock) 평가 |
 | 데모 (`./install.sh --demo`) | 있음 (명시적 opt-in) | loopback 강제 | 기능 체험 전용 |
 | Podman (`./install.sh --podman`, Windows `install.bat`) | 없음 (기본) | loopback 전용 | Windows/macOS 체험·평가 (보조) |
@@ -21,7 +21,7 @@
   표시합니다. 운영 모드에서 비밀값을 주입하지 않으면 기동이 거부됩니다.
 - 데모 계정 비밀번호는 알려진 값입니다. 그래서 데모 모드는
   loopback 바인딩에서만 허용하고, 서버와 설치 스크립트가 이를 강제합니다.
-- 외부 공개는 앞단 TLS 리버스 프록시가 전제입니다. 3300 포트를
+- 외부 공개는 앞단 TLS 리버스 프록시가 전제입니다. 8282 포트를
   평문 HTTP로 외부에 직접 여는 구성은 지원하지 않습니다.
 
 ## 1. 설치 (스크립트 두 개, 역할 구분)
@@ -38,7 +38,8 @@
 <설치 폴더>/
   sunset-linux-manager        바이너리 (0755)
   SHA256SUMS                  체크섬
-  config/{server,agent}.env   설정·비밀값 (0600)
+  config.xml                  설정 파일 (주석 포함, 포트 기본 8282)
+  config/{server,agent}.env   비밀값만 보관 (0600)
   config/install-mode         systemd|local
   data/server/                DB·파일
   data/agent/                 에이전트 상태
@@ -84,7 +85,7 @@ scripts/host-install.sh --download-only  # 실행 폴더에 다운로드+체크�
 sudo scripts/host-install.sh             # 최신 릴리스 다운로드 호스트 설치
 sudo scripts/host-install.sh --version v1.0.0   # 버전 고정
 sudo scripts/host-install.sh --binary ./sunset-linux-manager  # 받은 바이너리 설치
-sudo scripts/host-install.sh --port 3300        # 포트 지정
+sudo scripts/host-install.sh --port 8282        # 포트 지정
 sudo scripts/host-install.sh --install-dir /srv/slm  # 설치 폴더 지정
 ```
 
@@ -108,9 +109,9 @@ sudo scripts/host-install.sh --from-source   # 빌드+호스트 설치를 한 �
 - 전용 그룹/계정 `sunset-manager` 생성(시스템 계정, 로그인 불가)
 - 설치 폴더 아래 디렉터리와 권한 설정 (`config/` 0750,
   환경 파일 0600, `data/server`는 sunset-manager 소유 등)
-- 에이전트 토큰·초기 관리자 비밀번호 무작위 생성(기존 값 보존),
-  `SEED_DEMO=0`·`DEMO_MODE=0`·`AGENT_MODE=host` 고정,
-  수동으로 고친 환경 값 보존(빠진 키만 보완)
+- `config.xml` 생성(없을 때만, 기존 파일 보존), 에이전트 토큰·초기
+  관리자 비밀번호 무작위 생성(기존 값 보존), 호스트 설치에서는
+  `seedDemo/demoMode=false`, `agent.mode=host`로 고정
 - systemd 유닛 2개를 설치 폴더 경로로 렌더링해
   `/etc/systemd/system/`에 등록·활성화·재시작, 헬스 체크와 소켓 확인
   - `sunset-linux-manager-server.service`: 비특권 계정 + 하드닝
@@ -119,9 +120,9 @@ sudo scripts/host-install.sh --from-source   # 빌드+호스트 설치를 한 �
 - `start.sh`·`stop.sh`·`restart.sh`·`status.sh` 생성
   (systemd 모드에서는 systemctl에 위임)
 
-서버는 기본 `127.0.0.1:3300`으로만 열립니다. 접속 후 완료 안내에
+서버는 기본 `127.0.0.1:8282`으로만 열립니다. 접속 후 완료 안내에
 한 번만 표시된 관리자 비밀번호로 로그인하고 즉시 변경하세요.
-외부 공개 시 nginx 등 앞단에서 TLS를 종료하고 3300 포트는 프록시에서만
+외부 공개 시 nginx 등 앞단에서 TLS를 종료하고 8282 포트는 프록시에서만
 닿게 하세요.
 
 재실행은 멱등합니다. 기존 비밀값·데이터와 수동 설정은 보존되고,
@@ -155,13 +156,14 @@ bash install.sh --demo   # 데모 계정 포함 (loopback 강제)
 bash install.sh --reset --local   # 설정·데이터 삭제 후 재설치
 ```
 
-- 데이터·설정·로그는 설치 폴더 아래 `data/`·`config/`(환경 파일
-  권한 600)·`logs/`에 보관됩니다. 기존 설정 값은 보존합니다.
+- 설정은 설치 폴더의 `config.xml`, 비밀값은 `config/`(0600),
+  데이터·로그는 `data/`·`logs/`에 보관됩니다. 기존 `config.xml`은
+  재설치해도 덮어쓰지 않습니다.
 - 데모 계정 `operator` / `operator1234!`, `viewer` / `viewer1234!`는
   `--demo`로 명시적으로 켠 경우에만 생기고 가상 리눅스 계정으로
   전체 기능을 체험할 수 있습니다. UI 상단에 데모 배지가 표시됩니다.
   운영 전환 시에는 `--reset` 후 데모 없이 설치하세요. 이미 데모 계정이
-  생긴 DB에서 `SEED_DEMO`만 끄는 것으로는 계정이 사라지지 않습니다.
+  생긴 DB에서 `seedDemo`만 끄는 것으로는 계정이 사라지지 않습니다.
 - 로컬 실행은 root로 하지 않습니다(서버와 가상 에이전트가 root 실행을
   거부합니다). 실제 관리는 호스트 설치를 쓰세요.
 
@@ -185,7 +187,7 @@ podman compose -f deploy/podman/compose.yaml up -d --build
 - agent/server 데이터 볼륨 분리, 공유는 소켓 디렉터리뿐입니다.
   loopback 기본 바인딩, `cap_drop: ALL`, 읽기 전용 루트 파일시스템,
   리소스 제한이 적용됩니다.
-- 포트·바인딩은 `.env`의 `CONSOLE_PORT`(기본 3300)와
+- 포트·바인딩은 `.env`의 `CONSOLE_PORT`(기본 8282)와
   `BIND_HOST`(기본 127.0.0.1)로 바꾸고 다시 실행하면 반영됩니다.
   데모 모드에서는 loopback 외 바인딩이 거부됩니다.
 - 프로젝트명은 체크아웃 경로 해시로 고유화됩니다. 다른 체크아웃의
@@ -204,7 +206,7 @@ Windows에서는 리눅스 호스트 계정을 관리할 수 없으므로,
 조합도 가능합니다. Quadlet 유닛은 `deploy/quadlet/`에 있습니다.
 소켓 디렉터리 `<설치 폴더>/run`을 컨테이너 `/run/slm`에
 마운트하고, 서버 환경 파일의 `AGENT_TOKEN`을 호스트 토큰과 같게
-맞추세요. 기본 게시 포트는 `127.0.0.1:3300`입니다.
+맞추세요. 기본 게시 포트는 `127.0.0.1:8282`입니다.
 
 ## 4. Kubernetes (보조 경로)
 
@@ -228,69 +230,108 @@ kubectl apply -k deploy/kubernetes/
 이미지 태그는 운영에서 `latest`를 쓰지 말고 `kustomization.yaml`의
 `images`로 릴리스 버전 또는 다이제스트를 고정하세요.
 
-## 5. 환경 변수
+## 5. 설정 파일 config.xml
 
-호스트/로컬 설치에서는 설치 폴더의 `config/server.env`와
-`config/agent.env`(모두 0600)에, Podman 실행에서는 `.env`에 기록됩니다.
-값을 바꾼 뒤에는 서비스를 재시작하세요
-(`sudo systemctl restart sunset-linux-manager-server sunset-linux-manager-agent`).
+호스트/로컬 설치에서는 바이너리와 같은 설치 폴더에 주석이 달린
+`config.xml`이 생성됩니다. 이미 있으면 재설치해도 덮어쓰지 않습니다.
+값을 고친 뒤 `./restart.sh`로 재기동하면 반영됩니다. 상대 경로는
+`config.xml`이 있는 폴더를 기준으로 합니다.
 
-### serve
+우선순위는 **기본값 < config.xml < 환경변수**입니다. 환경변수는
+컨테이너·CI처럼 파일 없이 주입하는 경로와 임시 덮어쓰기용입니다.
+설정 파일이 잘못됐으면(형식 오류, 알 수 없는 항목, 포트 범위 밖 등)
+어느 항목이 문제인지 알려주고 기동을 거부합니다.
 
-| 변수 | 기본값 | 설명 |
+```bash
+./sunset-linux-manager config check            # 설정 검사
+./sunset-linux-manager config get server.port  # 최종값 조회
+./sunset-linux-manager config set server.port 9000  # 값 변경(주석 보존)
+./sunset-linux-manager config print            # 전체 설정 출력(비밀값 제외)
+```
+
+### config.xml 항목 전체
+
+| 항목 | 기본값 | 설명 |
 |---|---|---|
-| SERVER_HOST | 127.0.0.1 | 바인딩 주소. 외부 공개 시 TLS 프록시 필수, 데모 모드는 loopback만 |
-| SERVER_PORT | 3300 | 접속 포트 |
-| DATA_DIR | <설치 폴더>/data/server | DB·상태 디렉터리 |
-| FILES_ROOT | DATA_DIR/files | 파일 범위 루트 |
-| AGENT_SOCKET | <설치 폴더>/run/agent.sock | 에이전트 Unix 소켓 |
-| AGENT_TCP_URL | (없음) | 에이전트 TCP 연결(loopback http만 허용) |
-| AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 운영 모드 미주입 시 기동 거부 |
-| ADMIN_USERNAME | admin | 최초 관리자 아이디 |
-| ADMIN_PASSWORD | (없음, 무작위 생성) | 최초 관리자 비밀번호. 운영 모드 미주입 시 기동 거부 |
-| SEED_DEMO | 0 | 1일 때만 데모 계정 생성(loopback 전용) |
-| DEMO_MODE | SEED_DEMO와 동일 | 데모 모드 표시·정책 |
-| SESSION_HOURS | 12 | 세션 유지 시간 |
-| COOKIE_SECURE | 0 | 세션 쿠키 Secure 강제 |
-| TRUST_PROXY | 0 | 역방향 프록시(X-Forwarded-*) 신뢰 |
-| MAX_UPLOAD_BYTES | 100MiB | 업로드 1건 상한 |
-| UPLOAD_QUOTA_BYTES | 2GiB | 계정 파일 범위 쿼터(0=무제한) |
-| UNZIP_MAX_BYTES | 1GiB | zip 해제 전개 상한 |
-| AUDIT_RETENTION_DAYS | 365 | 감사 로그 보존 일수(0=영구) |
-| SECRET_ENCRYPTION_KEY | (없음) | TOTP 비밀 암호화 키(base64 32바이트). 없으면 DB 파일 권한에 의존 |
-| BCRYPT_ROUNDS | 10 | 비밀번호 해시 비용 |
-| LOG_LEVEL | (기본) | silent면 로그 끔 |
-| ALLOW_ROOT | (없음) | 1이면 serve root 실행 허용(개발용, 경고 출력) |
+| server.host | 127.0.0.1 | 바인딩 주소. 외부 공개 시 TLS 프록시 필수, 데모는 loopback만 |
+| server.port | 8282 | 접속 포트 |
+| server.dataDirectory | data/server | DB·상태 디렉터리 |
+| server.filesRoot | data/server/files | 파일 범위 루트 |
+| server.consoleDirectory | (비움) | 외부 콘솔 빌드 폴더. 비우면 내장 콘솔 |
+| server.adminUsername | admin | 최초 관리자 아이디 |
+| server.sessionHours | 12 | 세션 유지 시간(1~720) |
+| server.seedDemo | false | 데모 계정 생성 여부 |
+| server.demoMode | seedDemo와 동일 | 데모 모드 정책 |
+| server.demoContainerBind | false | 컨테이너 데모 0.0.0.0 예외 |
+| server.bcryptRounds | 10 | 비밀번호 해시 강도(4~15) |
+| server.cookieSecure | false | 세션 쿠키 Secure 강제 |
+| server.trustProxy | false | X-Forwarded-* 신뢰 |
+| server.allowRoot | false | 서버 root 실행 허용(개발용) |
+| ui.siteName | SUNSET Linux Manager | 사이트 이름 |
+| ui.terminalEnabled | true | 내장 터미널 사용 여부 |
+| ui.defaultLanguage | ko | 기본 언어(ko/en, 개인 선택 우선) |
+| ui.defaultSkin | dark | 기본 스킨(dark/light/sunset, 개인 선택 우선) |
+| files.maxUploadBytes | 104857600 | 업로드 1건 상한(100MB) |
+| files.uploadQuotaBytes | 2147483648 | 계정 파일 쿼터(2GB, 0=무제한) |
+| files.unzipMaxBytes | 1073741824 | zip 해제 전개 상한(1GB) |
+| files.shareDefaultExpiryDays | 7 | 공유 링크 기본 만료(일, 0=무기한) |
+| files.trashRetentionDays | 0 | 휴지통 자동 비우기(일, 0=안 함) |
+| logging.level | info | debug/info/warn/error/silent |
+| logging.directory | logs | 로그 폴더 |
+| logging.serverFile | server.log | 서버 로그 파일 이름 |
+| logging.agentFile | agent.log | 에이전트 로그 파일 이름 |
+| audit.retentionDays | 365 | 감사 로그 보관(일, 0=영구) |
+| agent.mode | mock (호스트 설치: host) | mock(가상 계정)/host(실제 계정) |
+| agent.socketPath | run/agent.sock | 에이전트 Unix 소켓(비우면 비활성) |
+| agent.tcpUrl | (비움) | 에이전트 TCP 주소(loopback http만) |
+| agent.tcpPort | (비움) | 에이전트 TCP 포트(개발/테스트용) |
+| agent.stateFile | data/agent/agent-state.json | mock 상태 파일 |
+| agent.terminalWorkingDirectory | (비움) | mock 터미널 시작 폴더 |
+| agent.maxTerminals | 0 | 동시 터미널 상한(0=제한 없음, 최대 500) |
+| agent.allowRoot | false | mock 에이전트 root 실행 허용(개발용) |
+| secrets.serverEnvFile | config/server.env | 관리자 비밀번호·토큰 보관 파일(0600) |
+| secrets.agentEnvFile | config/agent.env | 에이전트 토큰 보관 파일(0600) |
 
-### agent
+비밀값(관리자 비밀번호, 에이전트 토큰, `SECRET_ENCRYPTION_KEY`)은
+`config.xml`에 넣지 않습니다. `<secrets>`가 가리키는 0600 파일이나
+환경변수로 주입합니다.
 
-| 변수 | 기본값 | 설명 |
-|---|---|---|
-| AGENT_MODE | mock (호스트 설치: host) | mock(가상 계정) / host(실제 계정, root 필요) |
-| AGENT_SOCKET | <설치 폴더>/run/agent.sock | Unix 소켓 경로(빈 값이면 소켓 없음) |
-| AGENT_TCP_PORT | (없음) | loopback TCP 포트(소켓 대신/병행) |
-| AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 필수, host 모드는 16자 이상 |
-| AGENT_STATE_FILE | <설치 폴더>/data/agent/agent-state.json | mock 상태 파일 |
-| AGENT_TERMINAL_CWD | (없음) | 터미널 시작 디렉터리 |
-| AGENT_MAX_TERMINALS | (기본) | 동시 터미널 세션 상한 |
-| AGENT_ALLOW_ROOT | (없음) | 1이면 mock 에이전트 root 실행 허용(개발용, 경고 출력) |
+콘솔 설정 화면(사이트 이름, 터미널 사용 여부, 세션 시간, 업로드
+쿼터) 변경은 즉시 반영되지만, 재기동하면 `config.xml` 값이 기준이
+되어 그 값으로 돌아갑니다. 영구히 바꾸려면 `config.xml`을 고치세요.
 
-### 로컬/Podman 실행 전용 (.env)
+systemd 모드에서 데이터·로그·소켓 경로를 기본값과 다르게 바꾸면
+유닛의 `ReadWritePaths`도 함께 맞춰야 합니다(하드닝 때문입니다).
 
-| 변수 | 기본값 | 설명 |
-|---|---|---|
-| COMPOSE_PROJECT_NAME | (경로 해시로 생성) | 체크아웃별 볼륨·네트워크 분리 |
-| BIND_HOST | 127.0.0.1 | 호스트 바인딩 주소. 외부 공개 시 TLS 프록시 필수 |
-| CONSOLE_PORT | 3300 | 호스트 접속 포트(SERVER_PORT와 함께 기록) |
+옛 설치를 업그레이드하면 옛 환경 파일의 비밀이 아닌 값을
+`config.xml`로 이어받습니다. 단 옛 기본 포트 3300은 새 기본
+8282로 바뀝니다. 직접 바꾼 포트는 그대로 유지됩니다.
+
+### 환경변수 덮어쓰기
+
+`SERVER_HOST`, `SERVER_PORT`, `DATA_DIR`, `FILES_ROOT`,
+`CONSOLE_DIST`, `ADMIN_USERNAME`, `SESSION_HOURS`, `SEED_DEMO`,
+`DEMO_MODE`, `DEMO_CONTAINER_BIND`, `BCRYPT_ROUNDS`, `COOKIE_SECURE`,
+`TRUST_PROXY`, `ALLOW_ROOT`, `SITE_NAME`, `TERMINAL_ENABLED`,
+`DEFAULT_LANGUAGE`, `DEFAULT_SKIN`, `MAX_UPLOAD_BYTES`,
+`UPLOAD_QUOTA_BYTES`, `UNZIP_MAX_BYTES`, `SHARE_DEFAULT_EXPIRY_DAYS`,
+`TRASH_RETENTION_DAYS`, `LOG_LEVEL`, `LOG_DIR`, `SERVER_LOG_FILE`,
+`AGENT_LOG_FILE`, `AUDIT_RETENTION_DAYS`, `AGENT_MODE`, `AGENT_SOCKET`,
+`AGENT_TCP_URL`, `AGENT_TCP_PORT`, `AGENT_STATE_FILE`,
+`AGENT_TERMINAL_CWD`, `AGENT_MAX_TERMINALS`, `AGENT_ALLOW_ROOT`,
+`SERVER_SECRET_FILE`, `AGENT_SECRET_FILE`을 설정하면 `config.xml`
+보다 우선합니다. `CONFIG_FILE`로 설정 파일 위치를 지정할 수도
+있습니다. Podman 실행에서는 `.env`의 `CONSOLE_PORT`(기본 8282)와
+`BIND_HOST`(기본 127.0.0.1)가 호스트 게시 포트를 정합니다.
 
 ## 6. 백업
 
-운영 백업 대상은 서버 데이터(SQLite DB, 파일)와 설정(비밀값 포함)입니다.
+운영 백업 대상은 서버 데이터(SQLite DB, 파일)와 설정(config.xml, 비밀값 포함)입니다.
 
 ```bash
 # 호스트 설치 (설치 폴더에서)
 ./stop.sh
-tar -czf slm-backup.tar.gz config data
+tar -czf slm-backup.tar.gz config.xml config data
 ./start.sh
 ```
 

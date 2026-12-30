@@ -20,7 +20,7 @@
 ## 핵심 설계: 권한 분리
 
 ```
-브라우저 ── 3300 ──▶ sunset-linux-manager serve (전용 비특권 계정)
+브라우저 ── 8282 ──▶ sunset-linux-manager serve (전용 비특권 계정)
                         │  Unix 소켓 + 토큰 + 허용목록
                         ▼
                      sunset-linux-manager agent (호스트 systemd, root)
@@ -96,7 +96,7 @@
 ### 방법 1. 설치 스크립트 하나로 설치 (기본, 권장)
 
 저장소 전체를 클론할 필요가 없습니다. 빈 폴더에서 실행하면 그 폴더에
-바이너리·설정(`config/`)·데이터(`data/`)·로그(`logs/`)와
+바이너리·설정 파일(`config.xml`)·비밀값(`config/`)·데이터(`data/`)·로그(`logs/`)와
 실행/종료 스크립트(`start.sh`·`stop.sh`·`restart.sh`·`status.sh`)까지
 전부 갖춰집니다. `/usr` 쪽에 복사하지 않으므로 폴더 하나로
 관리·이동·삭제가 됩니다.
@@ -131,9 +131,32 @@ cd sunset-linux-manager
 scripts/build.sh                    # dist/ 에 바이너리+SHA256SUMS 생성
 ```
 
-두 방법 모두 접속은 <http://localhost:3300> (loopback 전용 바인딩),
+두 방법 모두 접속은 <http://localhost:8282> (loopback 전용 바인딩),
 관리자는 `admin` / 설치 완료 안내에 **한 번만 표시되는 무작위 비밀번호**입니다.
 로그인 후 즉시 변경하세요. 데모 계정은 만들지 않습니다.
+
+### 설정 파일 config.xml
+
+설치하면 바이너리와 같은 폴더에 주석이 달린 `config.xml`이 생성됩니다.
+포트(기본 8282)·바인딩 주소·데이터/로그 위치·세션 시간·터미널 사용
+여부·사이트 이름·기본 언어/스킨·업로드 제한·공유 만료·감사 보관·
+에이전트 소켓 등 설정 항목이 전부 들어 있습니다. 고친 뒤
+`./restart.sh`로 재기동하면 반영됩니다. 이미 있는 `config.xml`은
+재설치해도 덮어쓰지 않습니다.
+
+```xml
+<server>
+  <host>127.0.0.1</host>
+  <port>8282</port>   <!-- 바꾸면 재기동 후 새 포트로 접속 -->
+</server>
+```
+
+우선순위는 기본값 < `config.xml` < 환경변수입니다. 관리자 비밀번호와
+에이전트 토큰 같은 비밀값은 `config.xml`에 넣지 않고, `<secrets>`가
+가리키는 0600 파일(`config/server.env`, `config/agent.env`)에 보관합니다.
+설정 파일이 잘못됐으면 어느 항목이 문제인지 알려주고 기동을 거부합니다.
+전체 항목은 [config.xml.example](config.xml.example)과
+[docs/deployment.md](docs/deployment.md)를 보세요.
 
 릴리스 자산은 태그(`v*`) 푸시 시 GitHub Actions가 테스트 통과 후
 amd64/arm64 바이너리, 설치 스크립트, SHA256SUMS를 만들어 올립니다.
@@ -152,7 +175,7 @@ Windows에서는 `install.bat`이 Podman 스택으로 체험 환경을 띄웁니
 실제 호스트 관리는 리눅스에서 위 설치를 따르세요. Podman/Quadlet/Kubernetes
 구성은 보조 경로로 [docs/deployment.md](docs/deployment.md)에 정리했습니다.
 
-외부 공개 시에는 앞단에 TLS 리버스 프록시를 두고 3300 포트는 프록시에서만
+외부 공개 시에는 앞단에 TLS 리버스 프록시를 두고 8282 포트는 프록시에서만
 닿게 하세요. 평문 HTTP로 외부에 직접 여는 구성은 지원하지 않습니다.
 
 ## 넣지 않은 기능과 이유

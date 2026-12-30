@@ -18,7 +18,7 @@
   "private": true,
   "scripts": {
     "build": "vite build",
-    "dev": "vite --port 3301",
+    "dev": "vite --port 8283",
     "lint": "tsc --noEmit",
     "test": "tsc --noEmit",
     "typecheck": "tsc --noEmit"

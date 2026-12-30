@@ -94,16 +94,16 @@ jobs:
             AGENT_STATE_FILE="$WORK/data/agent-state.json" \
             ./dist/sunset-linux-manager agent > "$WORK/agent.log" 2>&1 &
           echo $! > "$WORK/agent.pid"
-          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+          SERVER_HOST=127.0.0.1 SERVER_PORT=8282 DATA_DIR="$WORK/data" \
             FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
             ADMIN_USERNAME=admin SEED_DEMO=0 DEMO_MODE=0 \
             ./dist/sunset-linux-manager serve > "$WORK/server.log" 2>&1 &
           echo $! > "$WORK/server.pid"
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8282/api/health >/dev/null; then break; fi
             sleep 2
           done
-          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:8282
           kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
       - name: "스모크 (데모 opt-in: 역할별 차단, loopback 강제)"
         run: |
@@ -117,17 +117,17 @@ jobs:
             AGENT_STATE_FILE="$WORK/data/agent-state.json" \
             ./dist/sunset-linux-manager agent > "$WORK/agent.log" 2>&1 &
           echo $! > "$WORK/agent.pid"
-          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+          SERVER_HOST=127.0.0.1 SERVER_PORT=8282 DATA_DIR="$WORK/data" \
             FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
             ADMIN_USERNAME=admin SEED_DEMO=1 DEMO_MODE=1 \
             ./dist/sunset-linux-manager serve > "$WORK/server.log" 2>&1 &
           echo $! > "$WORK/server.pid"
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8282/api/health >/dev/null; then break; fi
             sleep 2
           done
           SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-            bash scripts/smoke-test.sh http://127.0.0.1:3300
+            bash scripts/smoke-test.sh http://127.0.0.1:8282
           kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
       - name: 단독 부트스트랩 검사 (빈 폴더에 sh 하나만 놓고 다운로드 설치·기동·종료)
         run: |
@@ -146,22 +146,23 @@ jobs:
           cd "$WORK/empty folder"
           SLM_RELEASE_BASE_URL="http://127.0.0.1:18766" \
           SLM_RELEASE_API_URL="http://127.0.0.1:18766/latest.json" \
-            bash install.sh --local --port 3301 > "$WORK/setup.log" 2>&1
+            bash install.sh --local --port 8283 > "$WORK/setup.log" 2>&1
           cat "$WORK/setup.log"
           test -x ./sunset-linux-manager
           test -z "$(ls sunset-linux-manager-v*-linux-* 2>/dev/null)"
           test -x ./start.sh && test -x ./stop.sh
           test -x ./restart.sh && test -x ./status.sh
-          test -f ./config/server.env && test -d ./data && test -d ./logs
-          curl -fsS http://127.0.0.1:3301/api/health >/dev/null
+          test -f ./config.xml && test -f ./config/server.env && test -d ./data && test -d ./logs
+          grep -q '<port>8283</port>' ./config.xml
+          curl -fsS http://127.0.0.1:8283/api/health >/dev/null
           ADMIN_PW="$(sed -n 's/^ADMIN_PASSWORD=//p' config/server.env | tr -d '"')"
           SMOKE_ADMIN_PASSWORD="$ADMIN_PW" \
-            bash "$GITHUB_WORKSPACE/scripts/smoke-test.sh" http://127.0.0.1:3301
+            bash "$GITHUB_WORKSPACE/scripts/smoke-test.sh" http://127.0.0.1:8283
           ./status.sh
           ./restart.sh
-          curl -fsS http://127.0.0.1:3301/api/health >/dev/null
+          curl -fsS http://127.0.0.1:8283/api/health >/dev/null
           ./stop.sh
-          if curl -fsS --max-time 3 http://127.0.0.1:3301/api/health >/dev/null 2>&1; then
+          if curl -fsS --max-time 3 http://127.0.0.1:8283/api/health >/dev/null 2>&1; then
             echo "종료 스크립트 후에도 서버가 응답합니다." >&2; exit 1
           fi
           kill "$(cat "$WORK/http.pid")" || true
@@ -173,9 +174,9 @@ jobs:
           cp install.sh "$WORK/src folder/install.sh"
           cd "$WORK/src folder"
           SLM_SOURCE_REPO_URL="$GITHUB_WORKSPACE" \
-            bash install.sh --from-source --local --port 3303
+            bash install.sh --from-source --local --port 8285
           test -x ./sunset-linux-manager
-          curl -fsS http://127.0.0.1:3303/api/health >/dev/null
+          curl -fsS http://127.0.0.1:8285/api/health >/dev/null
           ./stop.sh
           echo "소스 빌드 설치 검사 통과"
       - name: root 실행 거부 검사 (serve/mock agent)
@@ -244,6 +245,7 @@ jobs:
             scripts/host-install.sh \
             scripts/uninstall.sh \
             scripts/check-unit-sync.sh \
+            scripts/dummy-binary.sh \
             scripts/check-go-licenses.sh \
             scripts/secret-scan.sh \
             scripts/smoke-test.sh
@@ -252,7 +254,7 @@ jobs:
       - name: 설치·제거 스모크 (실행 폴더 설치, 공백 경로, 멱등·비밀값 보존)
         run: |
           WORK="$(mktemp -d)"
-          printf '#!/bin/sh\necho dummy\n' > "$WORK/sunset-linux-manager"
+          cp scripts/dummy-binary.sh "$WORK/sunset-linux-manager"
           chmod 0755 "$WORK/sunset-linux-manager"
           SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/host-install.sh \
             --binary "$WORK/sunset-linux-manager" > "$WORK/install1.log"
@@ -263,7 +265,7 @@ jobs:
           test -x "$WORK/pre fix/stop.sh"
           test -x "$WORK/pre fix/restart.sh"
           test -x "$WORK/pre fix/status.sh"
-          grep -q "ExecStart=\"$WORK/pre fix/sunset-linux-manager\" serve" \
+          grep -q "ExecStart=\"$WORK/pre fix/sunset-linux-manager\" serve --config" \
             "$WORK/pre fix/systemd/sunset-linux-manager-server.service"
           TOKEN1="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/pre fix/config/agent.env")"
           echo keepme > "$WORK/pre fix/data/server/keep.txt"
@@ -272,7 +274,9 @@ jobs:
           TOKEN2="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/pre fix/config/agent.env")"
           test "$TOKEN1" = "$TOKEN2"
           test "$(cat "$WORK/pre fix/data/server/keep.txt")" = "keepme"
-          grep -q '^SEED_DEMO=0$' "$WORK/pre fix/config/server.env"
+          grep -q '<seedDemo>false</seedDemo>' "$WORK/pre fix/config.xml"
+          grep -q '<port>8282</port>' "$WORK/pre fix/config.xml"
+          ! grep -q '^SEED_DEMO=' "$WORK/pre fix/config/server.env"
           SLM_INSTALL_ROOT="$WORK/pre fix" bash scripts/uninstall.sh
           test ! -e "$WORK/pre fix/sunset-linux-manager"
           test -f "$WORK/pre fix/config/server.env"
@@ -332,7 +336,7 @@ jobs:
         env:
           COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
           BIND_HOST: 127.0.0.1
-          CONSOLE_PORT: "3300"
+          CONSOLE_PORT: "8282"
           SEED_DEMO: "0"
         run: |
           export AGENT_TOKEN="$(openssl rand -hex 32)"
@@ -341,15 +345,15 @@ jobs:
           echo "::add-mask::$ADMIN_PASSWORD"
           docker compose -f deploy/podman/compose.yaml up -d --build
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8282/api/health >/dev/null; then break; fi
             sleep 3
           done
-          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:8282
       - name: "smoke test stack (데모 opt-in: 역할별 차단)"
         env:
           COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
           BIND_HOST: 127.0.0.1
-          CONSOLE_PORT: "3300"
+          CONSOLE_PORT: "8282"
           SEED_DEMO: "1"
         run: |
           export AGENT_TOKEN="$(openssl rand -hex 32)"
@@ -359,11 +363,11 @@ jobs:
           docker compose -f deploy/podman/compose.yaml down -v
           docker compose -f deploy/podman/compose.yaml up -d
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8282/api/health >/dev/null; then break; fi
             sleep 3
           done
           SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-            bash scripts/smoke-test.sh http://127.0.0.1:3300
+            bash scripts/smoke-test.sh http://127.0.0.1:8282
       - name: cleanup stack
         if: always()
         env:

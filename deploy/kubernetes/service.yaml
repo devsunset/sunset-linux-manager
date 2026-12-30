@@ -8,4 +8,4 @@ spec:
   type: ClusterIP
   selector: { app: sunset-linux-manager }
   ports:
-    - { name: http, port: 3300, targetPort: 3300 }
+    - { name: http, port: 8282, targetPort: 8282 }

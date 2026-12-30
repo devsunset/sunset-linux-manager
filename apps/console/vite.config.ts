@@ -5,13 +5,13 @@ import react from "@vitejs/plugin-react";
 const proxy = {
   // ws: true so the embedded terminal WebSocket (/api/terminal/sessions/:id/ws)
   // is proxied to the server in dev/preview.
-  "/api": { target: "http://localhost:3300", ws: true },
-  "^/s/": "http://localhost:3300",
+  "/api": { target: "http://localhost:8282", ws: true },
+  "^/s/": "http://localhost:8282",
 };
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 3301, proxy },
-  preview: { port: 3301, proxy },
+  server: { port: 8283, proxy },
+  preview: { port: 8283, proxy },
   build: { outDir: "dist", sourcemap: false },
 });

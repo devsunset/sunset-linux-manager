@@ -6,7 +6,7 @@
 #   sudo scripts/host-install.sh --version v1.0.0  특정 릴리스 버전 고정 설치
 #   sudo scripts/host-install.sh --from-source   소스에서 빌드한 뒤 설치 (Go+Node 필요)
 #   sudo scripts/host-install.sh --binary PATH   지정한 바이너리 설치
-#   sudo scripts/host-install.sh --port 3300     콘솔 포트 지정 (기본 3300)
+#   sudo scripts/host-install.sh --port 8282     콘솔 포트 지정 (기본 8282, config.xml에 기록)
 #   sudo scripts/host-install.sh --skip-systemd  파일만 설치 (서비스 등록 생략)
 #   scripts/host-install.sh --download-only [--out DIR]
 #                                           설치 없이 릴리스 바이너리만 내려받아
@@ -24,7 +24,8 @@
 # 설치 위치는 스크립트를 실행한 현재 경로입니다(/usr 쪽에 복사하지
 # 않습니다). 폴더 하나로 관리·이동·삭제할 수 있게 전부 그 아래 모입니다.
 #   <설치 폴더>/sunset-linux-manager   바이너리 (0755)
-#   <설치 폴더>/config/{server,agent}.env  설정·비밀값 (0600)
+#   <설치 폴더>/config.xml             설정 파일 (포트 기본 8282, 주석 포함)
+#   <설치 폴더>/config/{server,agent}.env  비밀값만 보관 (0600)
 #   <설치 폴더>/data/{server,agent}/   데이터
 #   <설치 폴더>/run/agent.sock         에이전트 소켓
 #   <설치 폴더>/logs/                  로그
@@ -40,9 +41,10 @@
 #     (기본 비밀번호·기본 토큰은 없습니다. 데모 계정도 만들지 않습니다)
 #   - 서비스 재시작 후 헬스 체크까지 확인
 #
-# 여러 번 실행해도 안전합니다(멱등). 기존 비밀값과 수동으로 고친 환경
-# 값은 보존하고, 빠진 키만 보완합니다. 관리자 비밀번호는 새로 생성한
-# 경우에만 완료 안내에서 한 번 표시됩니다.
+# 여러 번 실행해도 안전합니다(멱등). 기존 config.xml과 비밀값은
+# 보존합니다. 포트는 config.xml의 server.port를 참조합니다(기본 8282).
+# config.xml을 고치고 ./restart.sh 하면 반영됩니다. 관리자 비밀번호는
+# 새로 생성한 경우에만 완료 안내에서 한 번 표시됩니다.
 #
 # 빌드는 root로 하지 않습니다. --build 시 sudo를 호출한 일반 계정으로
 # 빌드합니다. 제거는 scripts/uninstall.sh 를 쓰세요.
@@ -78,7 +80,6 @@ LOG_DIR=""
 UNIT_DIR=""
 CANON_SOCKET=""
 CANON_SERVER_STATE=""
-CANON_AGENT_STATE_FILE=""
 RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-linux-manager/releases}"
 RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
 
@@ -137,7 +138,6 @@ LOG_DIR="$INSTALL_DIR/logs"
 UNIT_DIR="$INSTALL_DIR/systemd"
 CANON_SOCKET="$RUN_DIR/agent.sock"
 CANON_SERVER_STATE="$SERVER_STATE"
-CANON_AGENT_STATE_FILE="$AGENT_STATE/agent-state.json"
 if [ "${#CANON_SOCKET}" -gt 100 ]; then
   die "설치 경로가 너무 길어 Unix 소켓 경로 제한(약 107자)을 넘습니다: $CANON_SOCKET 더 짧은 경로에서 실행하세요."
 fi
@@ -338,16 +338,31 @@ download_release_binary() {
 # 중복 실행을 막습니다. 로그는 설치 폴더/logs/ 에 남습니다.
 generate_control_scripts() {
   local dir="$1" mode="$2"
-  mkdir -p "$dir/config" "$dir/run" "$dir/logs"
-  printf '%s\n' "$mode" > "$dir/config/install-mode"
+  mkdir -p "$dir/config" "$dir/run" "$dir/logs" \
+    || die "설치 폴더를 만들 수 없습니다: $dir (쓰기 권한을 확인하세요.)"
+  printf '%s\n' "$mode" > "$dir/config/install-mode" \
+    || die "설치 모드 기록에 실패했습니다: $dir/config/install-mode"
   cat > "$dir/start.sh" <<'EOS_START_SH'
 #!/usr/bin/env bash
-# SUNSET Linux Manager 시작 (설치 폴더 안에서 동작합니다)
+# SUNSET Linux Manager 시작 (설치 폴더 config.xml을 참조합니다)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
-PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
-PORT="${PORT:-3300}"
+BIN="$DIR/sunset-linux-manager"
+CONFIG="$DIR/config.xml"
+# 설정이 잘못됐으면 어느 항목이 문제인지 보여주고 기동을 거부합니다.
+if ! "$BIN" config check --config "$CONFIG" >/dev/null; then
+  "$BIN" config check --config "$CONFIG" >&2 || true
+  echo "설정 파일이 올바르지 않아 기동하지 않습니다: $CONFIG" >&2
+  exit 1
+fi
+PORT="$("$BIN" config get --config "$CONFIG" server.port)"
+LOG_DIR="$("$BIN" config get --config "$CONFIG" logging.directory)"
+SERVER_LOG="$("$BIN" config get --config "$CONFIG" logging.serverFile)"
+AGENT_LOG="$("$BIN" config get --config "$CONFIG" logging.agentFile)"
+LOG_DIR="${LOG_DIR:-$DIR/logs}"
+SERVER_LOG="${SERVER_LOG:-server.log}"
+AGENT_LOG="${AGENT_LOG:-agent.log}"
 
 if [ "$MODE" = "systemd" ]; then
   if [ "$(id -u)" -eq 0 ]; then
@@ -355,7 +370,7 @@ if [ "$MODE" = "systemd" ]; then
   else
     sudo systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
-  echo "시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
+  echo "시작했습니다(systemd). 접속: http://127.0.0.1:$PORT (설정: $CONFIG)"
   exit 0
 fi
 
@@ -364,7 +379,7 @@ if [ "$(id -u)" -eq 0 ]; then
   echo "로컬 모드는 root로 실행하지 않습니다. 일반 계정으로 실행하거나 systemd 설치를 쓰세요." >&2
   exit 1
 fi
-mkdir -p "$DIR/run" "$DIR/logs" "$DIR/data/server/files" "$DIR/data/agent"
+mkdir -p "$DIR/run" "$LOG_DIR"
 alive() {
   local pidfile="$DIR/run/$1.pid" pid
   [ -f "$pidfile" ] || return 1
@@ -378,17 +393,15 @@ fi
 # 남은 pid 파일 정리 후 시작합니다.
 "$DIR/stop.sh" >/dev/null 2>&1 || true
 
-set -a
-# shellcheck disable=SC1091
-. "$DIR/config/agent.env"
-# shellcheck disable=SC1091
-. "$DIR/config/server.env"
-set +a
-export AGENT_TERMINAL_CWD="${AGENT_TERMINAL_CWD:-$HOME}"
+# 비밀값은 바이너리가 config.xml의 <secrets> 파일을 직접 읽습니다.
+# 환경변수를 설정한 경우에만 config.xml보다 우선합니다.
+if [ -z "$("$BIN" config get --config "$CONFIG" agent.terminalWorkingDirectory)" ]; then
+  export AGENT_TERMINAL_CWD="${AGENT_TERMINAL_CWD:-$HOME}"
+fi
 
-nohup "$DIR/sunset-linux-manager" agent >> "$DIR/logs/agent.log" 2>&1 &
+nohup "$BIN" agent --config "$CONFIG" >> "$LOG_DIR/$AGENT_LOG" 2>&1 &
 echo $! > "$DIR/run/agent.pid"
-nohup "$DIR/sunset-linux-manager" serve >> "$DIR/logs/server.log" 2>&1 &
+nohup "$BIN" serve --config "$CONFIG" >> "$LOG_DIR/$SERVER_LOG" 2>&1 &
 echo $! > "$DIR/run/server.pid"
 
 for _ in $(seq 1 40); do
@@ -402,14 +415,14 @@ for _ in $(seq 1 40); do
   sleep 1
 done
 if command -v curl >/dev/null 2>&1 && ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-  echo "기동에 실패했습니다. 로그를 확인하세요: $DIR/logs/server.log, $DIR/logs/agent.log" >&2
-  tail -n 20 "$DIR/logs/server.log" "$DIR/logs/agent.log" >&2 || true
+  echo "기동에 실패했습니다. 로그를 확인하세요: $LOG_DIR/$SERVER_LOG, $LOG_DIR/$AGENT_LOG" >&2
+  tail -n 20 "$LOG_DIR/$SERVER_LOG" "$LOG_DIR/$AGENT_LOG" >&2 || true
   exit 1
 fi
-echo "시작했습니다. 접속: http://127.0.0.1:$PORT"
-echo "종료: ./stop.sh  상태: ./status.sh  로그: $DIR/logs/"
+echo "시작했습니다. 접속: http://127.0.0.1:$PORT (설정: $CONFIG)"
+echo "종료: ./stop.sh  상태: ./status.sh  로그: $LOG_DIR/"
 EOS_START_SH
-  chmod 0755 "$dir/start.sh"
+  chmod 0755 "$dir/start.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/start.sh"
   cat > "$dir/stop.sh" <<'EOS_STOP_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 종료
@@ -445,47 +458,63 @@ for name in server agent; do
   fi
   rm -f "$pidfile"
 done
-rm -f "$DIR/run/agent.sock"
+SOCKET="$("$DIR/sunset-linux-manager" config get --config "$DIR/config.xml" agent.socketPath 2>/dev/null || echo "$DIR/run/agent.sock")"
+[ -n "$SOCKET" ] && rm -f "$SOCKET"
 if [ "$stopped" -eq 1 ]; then
   echo "종료했습니다."
 else
   echo "실행 중인 프로세스가 없습니다."
 fi
 EOS_STOP_SH
-  chmod 0755 "$dir/stop.sh"
+  chmod 0755 "$dir/stop.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/stop.sh"
   cat > "$dir/restart.sh" <<'EOS_RESTART_SH'
 #!/usr/bin/env bash
-# SUNSET Linux Manager 재시작
+# SUNSET Linux Manager 재시작 (config.xml을 다시 읽습니다)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+if ! "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >/dev/null; then
+  "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >&2 || true
+  echo "설정 파일이 올바르지 않아 재기동하지 않습니다: $DIR/config.xml" >&2
+  exit 1
+fi
 if [ "$MODE" = "systemd" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
   else
     sudo systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
-  echo "재시작했습니다(systemd)."
+  PORT="$("$DIR/sunset-linux-manager" config get --config "$DIR/config.xml" server.port)"
+  echo "재시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
   exit 0
 fi
 "$DIR/stop.sh"
 exec "$DIR/start.sh"
 EOS_RESTART_SH
-  chmod 0755 "$dir/restart.sh"
+  chmod 0755 "$dir/restart.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/restart.sh"
   cat > "$dir/status.sh" <<'EOS_STATUS_SH'
 #!/usr/bin/env bash
-# SUNSET Linux Manager 상태
+# SUNSET Linux Manager 상태 (config.xml 기준)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
-PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
-PORT="${PORT:-3300}"
+CONFIG="$DIR/config.xml"
 echo "설치 폴더: $DIR"
 echo "모드: $MODE"
+echo "설정 파일: $CONFIG"
 if [ -x "$DIR/sunset-linux-manager" ]; then
   echo "바이너리: $("$DIR/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
 else
   echo "바이너리: 없음 ($DIR/sunset-linux-manager)"
+fi
+PORT="$("$DIR/sunset-linux-manager" config get --config "$CONFIG" server.port 2>/dev/null || echo 8282)"
+LOG_DIR="$("$DIR/sunset-linux-manager" config get --config "$CONFIG" logging.directory 2>/dev/null || echo "$DIR/logs")"
+echo "설정 포트: $PORT"
+if "$DIR/sunset-linux-manager" config check --config "$CONFIG" >/dev/null 2>&1; then
+  echo "설정 검사: 정상"
+else
+  echo "설정 검사: 오류 (아래 항목을 확인하세요)"
+  "$DIR/sunset-linux-manager" config check --config "$CONFIG" >&2 || true
 fi
 if [ "$MODE" = "systemd" ]; then
   systemctl --no-pager --full status \
@@ -508,11 +537,10 @@ if command -v curl >/dev/null 2>&1; then
     echo "헬스: 응답 없음 (http://127.0.0.1:$PORT)"
   fi
 fi
-echo "로그: $DIR/logs/ (systemd 모드는 journalctl도 함께 보세요)"
+echo "로그: $LOG_DIR/ (systemd 모드는 journalctl도 함께 보세요)"
 EOS_STATUS_SH
-  chmod 0755 "$dir/status.sh"
+  chmod 0755 "$dir/status.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/status.sh"
 }
-
 
 # --- 바이너리 확보 -------------------------------------------------------------
 build_from_source() {
@@ -677,10 +705,6 @@ set_key() {
     echo "$key=$value" >> "$file"
   fi
 }
-ensure_key() {
-  # $1=file $2=key $3=value (키가 없을 때만 추가)
-  grep -q "^$2=" "$1" 2>/dev/null || echo "$2=$(quote_env_value "$3")" >> "$1"
-}
 
 for pair in "agent:$AGENT_ENV" "server:$SERVER_ENV"; do
   name="${pair%%:*}"
@@ -692,33 +716,43 @@ for pair in "agent:$AGENT_ENV" "server:$SERVER_ENV"; do
   fi
 done
 
-set_key "$WORK_DIR/agent.env" AGENT_MODE host
-set_key "$WORK_DIR/agent.env" AGENT_SOCKET "$CANON_SOCKET"
-set_key "$WORK_DIR/agent.env" AGENT_STATE_FILE "$CANON_AGENT_STATE_FILE"
-set_key "$WORK_DIR/agent.env" AGENT_TOKEN "$TOKEN"
-
-ensure_key "$WORK_DIR/server.env" SERVER_HOST 127.0.0.1
+# config.xml 생성(없을 때만, 기존 파일 보존). 옛 환경 파일의 비밀이
+# 아닌 값은 이어받되 옛 기본 포트 3300은 새 기본 8282로 바뀝니다.
+INIT_ARGS=(config init --config "$INSTALL_DIR/config.xml" --agent-mode host
+  --import-env "$WORK_DIR/server.env" --import-env "$WORK_DIR/agent.env")
+[ -n "$PORT" ] && INIT_ARGS+=(--port "$PORT")
+"$BINARY" "${INIT_ARGS[@]}" >/dev/null \
+  || die "config.xml을 만들거나 검사하지 못했습니다: $INSTALL_DIR/config.xml (바이너리가 최신인지, 기존 config.xml 항목이 올바른지 확인하세요.)"
+"$BINARY" config set --config "$INSTALL_DIR/config.xml" agent.mode host >/dev/null \
+  || die "config.xml 항목을 바꾸지 못했습니다: agent.mode"
 if [ -n "$PORT" ]; then
-  set_key "$WORK_DIR/server.env" SERVER_PORT "$PORT"
-else
-  ensure_key "$WORK_DIR/server.env" SERVER_PORT 3300
+  "$BINARY" config set --config "$INSTALL_DIR/config.xml" server.port "$PORT" >/dev/null \
+    || die "config.xml 항목을 바꾸지 못했습니다: server.port"
 fi
-set_key "$WORK_DIR/server.env" DATA_DIR "$CANON_SERVER_STATE"
-set_key "$WORK_DIR/server.env" FILES_ROOT "$CANON_SERVER_STATE/files"
-set_key "$WORK_DIR/server.env" AGENT_SOCKET "$CANON_SOCKET"
-ensure_key "$WORK_DIR/server.env" ADMIN_USERNAME admin
-set_key "$WORK_DIR/server.env" ADMIN_PASSWORD "$ADMIN_PASSWORD_VALUE"
 # 운영 설치에서는 데모 계정/데모 모드를 켜지 않습니다.
-set_key "$WORK_DIR/server.env" SEED_DEMO 0
-set_key "$WORK_DIR/server.env" DEMO_MODE 0
+"$BINARY" config set --config "$INSTALL_DIR/config.xml" server.seedDemo false >/dev/null
+"$BINARY" config set --config "$INSTALL_DIR/config.xml" server.demoMode false >/dev/null
+chmod 0644 "$INSTALL_DIR/config.xml"
+if [ -z "$PREFIX" ]; then
+  chown root:sunset-manager "$INSTALL_DIR/config.xml" 2>/dev/null || true
+fi
+log "설정 파일: $INSTALL_DIR/config.xml"
+
+# 비밀 파일에는 비밀값만 남깁니다. 나머지 설정은 config.xml이 기준입니다.
+SECRET_KEY_VALUE="$(read_env_key "$WORK_DIR/server.env" SECRET_ENCRYPTION_KEY)"
+: > "$WORK_DIR/agent.env"
+: > "$WORK_DIR/server.env"
+set_key "$WORK_DIR/agent.env" AGENT_TOKEN "$TOKEN"
+set_key "$WORK_DIR/server.env" ADMIN_PASSWORD "$ADMIN_PASSWORD_VALUE"
 set_key "$WORK_DIR/server.env" AGENT_TOKEN "$TOKEN"
+[ -n "$SECRET_KEY_VALUE" ] && set_key "$WORK_DIR/server.env" SECRET_ENCRYPTION_KEY "$SECRET_KEY_VALUE"
 
 install_file 0600 "$WORK_DIR/agent.env" "$AGENT_ENV"
 install_file 0600 "$WORK_DIR/server.env" "$SERVER_ENV"
 if [ -z "$PREFIX" ]; then
   chown root:root "$AGENT_ENV" "$SERVER_ENV"
 fi
-log "환경 파일을 저장했습니다(0600): $ETC_DIR/{agent,server}.env"
+log "비밀 파일을 저장했습니다(0600): $ETC_DIR/{agent,server}.env"
 
 # 토큰이 환경 파일로 이전됐으므로 옛 토큰 파일은 제거합니다.
 if [ -f "$LEGACY_TOKEN_FILE" ]; then
@@ -726,10 +760,10 @@ if [ -f "$LEGACY_TOKEN_FILE" ]; then
   log "옛 토큰 파일을 제거했습니다(토큰은 환경 파일에만 보관)."
 fi
 
-SERVER_HOST_VALUE="$(read_env_key "$SERVER_ENV" SERVER_HOST)"
+SERVER_HOST_VALUE="$("$BINARY" config get --config "$INSTALL_DIR/config.xml" server.host 2>/dev/null || echo 127.0.0.1)"
 case "$SERVER_HOST_VALUE" in
   127.0.0.1|::1|localhost|'') ;;
-  *) warn "SERVER_HOST=$SERVER_HOST_VALUE 로 외부 바인딩 상태입니다. 앞단 TLS 리버스 프록시 없이 평문 HTTP로 열지 마세요(docs/deployment.md)." ;;
+  *) warn "config.xml server.host=$SERVER_HOST_VALUE 로 외부 바인딩 상태입니다. 앞단 TLS 리버스 프록시 없이 평문 HTTP로 열지 마세요(docs/deployment.md)." ;;
 esac
 
 # --- 바이너리 설치 (원자적 교체, 이전 버전 백업) ----------------------------------
@@ -789,7 +823,7 @@ Group=sunset-manager
 # 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
 EnvironmentFile="@INSTALL_DIR@/config/server.env"
 WorkingDirectory=@INSTALL_DIR@
-ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
 RestartSec=3
 UMask=0027
@@ -839,7 +873,7 @@ Group=sunset-manager
 # agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
 EnvironmentFile="@INSTALL_DIR@/config/agent.env"
 WorkingDirectory=@INSTALL_DIR@
-ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
 RestartSec=3
 UMask=0007
@@ -883,10 +917,8 @@ generate_control_scripts "$INSTALL_DIR" systemd
 log "실행/종료 스크립트를 만들었습니다: $INSTALL_DIR/{start,stop,restart,status}.sh"
 
 # --- 서비스 등록·재시작·헬스 체크 ---------------------------------------------------
-PORT_VALUE="$(read_env_key "$SERVER_ENV" SERVER_PORT)"
-PORT_VALUE="${PORT_VALUE:-3300}"
-ADMIN_USER_VALUE="$(read_env_key "$SERVER_ENV" ADMIN_USERNAME)"
-ADMIN_USER_VALUE="${ADMIN_USER_VALUE:-admin}"
+PORT_VALUE="$("$BIN_DEST" config get --config "$INSTALL_DIR/config.xml" server.port 2>/dev/null || echo 8282)"
+ADMIN_USER_VALUE="$("$BIN_DEST" config get --config "$INSTALL_DIR/config.xml" server.adminUsername 2>/dev/null || echo admin)"
 
 if [ -n "$PREFIX" ] || [ "$SKIP_SYSTEMD" -eq 1 ]; then
   log "systemd 등록을 건너뜁니다. 수동으로 등록하려면:"
@@ -938,9 +970,10 @@ if [ -n "$NEW_ADMIN_PASSWORD" ]; then
 else
   echo " 관리자: $ADMIN_USER_VALUE (기존 비밀번호 유지)"
 fi
-echo " 데모 계정은 만들지 않았습니다(SEED_DEMO=0)."
+echo " 데모 계정은 만들지 않았습니다."
 echo " 외부 공개 시 앞단에 TLS 리버스 프록시를 두고, $PORT_VALUE 포트는"
 echo " 프록시에서만 닿게 하세요(docs/deployment.md)."
+echo " 설정:   $INSTALL_DIR/config.xml (고친 뒤 ./restart.sh)"
 echo " 시작/종료: $INSTALL_DIR/start.sh , $INSTALL_DIR/stop.sh (restart/status도 있음)"
 echo " 로그:   $LOG_DIR/ 와 journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent"
 echo " 제거:   서비스 종료 후 설치 폴더를 지우세요 (저장소가 있으면 sudo scripts/uninstall.sh)"

@@ -323,7 +323,10 @@ func (a *app) settingsView() map[string]any {
 	}
 	terminalEnabled, _ := a.db.getSetting("terminalEnabled")
 	siteName, ok := a.db.getSetting("siteName")
-	if !ok {
+	if !ok || siteName == "" {
+		siteName = a.cfg.siteName
+	}
+	if siteName == "" {
 		siteName = "SUNSET Linux Manager"
 	}
 	sessionHours := a.cfg.sessionHours
@@ -376,7 +379,13 @@ func validatePasswordField(password string, minLength int) error {
 // ---- 인증 라우트 ----
 
 func (a *app) handleAuthConfig(w http.ResponseWriter, r *http.Request, _ *accountRow, _ map[string]string) error {
-	writeJSON(w, 200, map[string]any{"demoMode": a.cfg.demoMode})
+	writeJSON(w, 200, map[string]any{
+		"demoMode":        a.cfg.demoMode,
+		"siteName":        a.settingsView()["siteName"],
+		"terminalEnabled": a.settingsView()["terminalEnabled"],
+		"defaultLanguage": a.cfg.defaultLanguage,
+		"defaultSkin":     a.cfg.defaultSkin,
+	})
 	return nil
 }
 

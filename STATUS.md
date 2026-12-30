@@ -46,6 +46,12 @@
       (아키텍처 자동 감지, --version 고정, 불일치 거부), 소스 빌드
       설치(--from-source)도 명시 옵션으로 유지. 두 경로 모두 실측 검증
 
+- [x] 설정 파일 config.xml: 설치 폴더에 주석 포함 생성(기존 파일 보존),
+      기본 포트 8282, 전 설정 항목 포함, 우선순위 기본값<config.xml<환경변수,
+      비밀값은 0600 파일 분리, 잘못된 설정 기동 거부, start/stop/restart/
+      status와 systemd 유닛이 config.xml 참조, 포트·사이트 이름·터미널
+      변경 재기동 반영과 재설치 보존 실측
+
 ## 미검증 (정직하게)
 
 - 실제 Linux 호스트 계정 변경 (host 모드 useradd/chpasswd/uid 강등)

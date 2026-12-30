@@ -88,8 +88,8 @@ jobs:
       - name: amd64/arm64 바이너리 빌드 (콘솔 embed, 버전 주입)
         run: |
           bash scripts/build.sh --arch all --version "${{ steps.tag.outputs.tag }}"
-          cp install.sh dist/
-          (cd dist && sha256sum install.sh >> SHA256SUMS)
+          cp install.sh config.xml.example dist/
+          (cd dist && sha256sum install.sh config.xml.example >> SHA256SUMS)
           ls -l dist/
           (cd dist && sha256sum -c SHA256SUMS)
           file dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-amd64 | grep -q 'x86-64'
@@ -109,16 +109,16 @@ jobs:
             AGENT_STATE_FILE="$WORK/data/agent-state.json" \
             "$BIN" agent > "$WORK/agent.log" 2>&1 &
           echo $! > "$WORK/agent.pid"
-          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+          SERVER_HOST=127.0.0.1 SERVER_PORT=8282 DATA_DIR="$WORK/data" \
             FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
             ADMIN_USERNAME=admin SEED_DEMO=0 DEMO_MODE=0 \
             "$BIN" serve > "$WORK/server.log" 2>&1 &
           echo $! > "$WORK/server.pid"
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8282/api/health >/dev/null; then break; fi
             sleep 2
           done
-          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:8282
           kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
       - name: GitHub Release 생성·자산 업로드
         env:
@@ -142,6 +142,10 @@ jobs:
           ./start.sh ./stop.sh ./restart.sh ./status.sh
           \`\`\`
 
+          설치하면 바이너리와 같은 폴더에 config.xml이 생성됩니다.
+          기본 포트는 8282이며, config.xml을 고치고 ./restart.sh 하면
+          반영됩니다. 비밀값은 config/ 아래 0600 파일에 보관합니다.
+
           ### 2. 빌드 스크립트 scripts/build.sh (소스 빌드)
           소스에서 바이너리 파일만 만듭니다. 설치·기동은 하지 않습니다.
           Go와 Node.js가 필요합니다. 빌드해 설치까지 하려면:
@@ -150,19 +154,21 @@ jobs:
           bash install.sh --from-source
           \`\`\`
 
-          자산: amd64/arm64 정적 바이너리와 SHA256SUMS 체크섬 파일입니다.
+          자산: amd64/arm64 정적 바이너리, install.sh, config.xml.example, SHA256SUMS 체크섬 파일입니다.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               "dist/sunset-linux-manager-$TAG-linux-amd64" \
               "dist/sunset-linux-manager-$TAG-linux-arm64" \
               dist/install.sh \
+              dist/config.xml.example \
               dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" \
               "dist/sunset-linux-manager-$TAG-linux-amd64" \
               "dist/sunset-linux-manager-$TAG-linux-arm64" \
               dist/install.sh \
+              dist/config.xml.example \
               dist/SHA256SUMS \
               --title "SUNSET Linux Manager $TAG" \
               --notes-file /tmp/release-notes.md \

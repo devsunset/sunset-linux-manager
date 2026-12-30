@@ -1,6 +1,6 @@
 # API 계약 (서버/콘솔/에이전트 공통)
 
-기준 주소: 콘솔+API `http://localhost:3300`, API 접두사 `/api`.
+기준 주소: 콘솔+API `http://localhost:8282`, API 접두사 `/api`.
 인증: `slm_session` httpOnly 쿠키(불투명 세션). 오류 응답: `{ "error": "메시지", "code": "CODE" }`.
 
 서버와 에이전트는 Go 단일 바이너리 `sunset-linux-manager`의

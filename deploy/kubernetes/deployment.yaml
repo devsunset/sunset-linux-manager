@@ -71,10 +71,10 @@ spec:
           image: sunset-linux-manager:1.0.0
           imagePullPolicy: IfNotPresent
           args: ["serve"]
-          ports: [{ containerPort: 3300 }]
+          ports: [{ containerPort: 8282 }]
           env:
             - { name: SERVER_HOST, value: "0.0.0.0" }
-            - { name: SERVER_PORT, value: "3300" }
+            - { name: SERVER_PORT, value: "8282" }
             - { name: DATA_DIR, value: /data }
             - { name: FILES_ROOT, value: /data/files }
             - { name: AGENT_SOCKET, value: /run/slm/agent.sock }
@@ -93,11 +93,11 @@ spec:
             - { name: run, mountPath: /run/slm }
             - { name: tmp, mountPath: /tmp }
           readinessProbe:
-            httpGet: { path: /api/health, port: 3300 }
+            httpGet: { path: /api/health, port: 8282 }
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            httpGet: { path: /api/health, port: 3300 }
+            httpGet: { path: /api/health, port: 8282 }
             initialDelaySeconds: 30
             periodSeconds: 20
           securityContext:

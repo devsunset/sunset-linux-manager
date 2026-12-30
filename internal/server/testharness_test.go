@@ -582,6 +582,11 @@ func newTestApp(t *testing.T, mutate func(*serverConfig)) *testApp {
 		uploadQuotaBytes:   defaultUploadQuotaBytes,
 		unzipMaxBytes:      defaultUnzipMaxBytes,
 		auditRetentionDays: 365,
+		shareDefaultDays:   7,
+		siteName:           "SUNSET Linux Manager",
+		terminalEnabled:    true,
+		defaultLanguage:    "ko",
+		defaultSkin:        "dark",
 	}
 	if mutate != nil {
 		mutate(cfg)

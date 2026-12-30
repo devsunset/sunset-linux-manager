@@ -21,7 +21,7 @@
 #   명시적으로 바꾸고 앞단에 TLS 리버스 프록시를 두는 구성에서만 하세요.
 # - agent와 server는 데이터 볼륨을 공유하지 않습니다. 공유하는 것은
 #   Unix 소켓 디렉터리(slm-run)뿐이라, 에이전트가 서버 DB에 접근할 수 없습니다.
-# 호스트 포트 기본 3300 (SUNSET CMS 3000/3001, GATEWAY 3200과 겹치지 않음).
+# 호스트 포트 기본 8282 (config.xml server.port 기본값과 같음).
 
 name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}
 
@@ -74,7 +74,7 @@ services:
     restart: unless-stopped
     environment:
       SERVER_HOST: "0.0.0.0"
-      SERVER_PORT: "3300"
+      SERVER_PORT: "8282"
       DATA_DIR: /data
       FILES_ROOT: /data/files
       AGENT_SOCKET: /run/slm/agent.sock
@@ -101,7 +101,7 @@ services:
     pids_limit: 512
     ports:
       # 기본 loopback 전용. 외부 공개 시 BIND_HOST=0.0.0.0 + TLS 프록시 필수.
-      - "${BIND_HOST:-127.0.0.1}:${CONSOLE_PORT:-3300}:3300"
+      - "${BIND_HOST:-127.0.0.1}:${CONSOLE_PORT:-8282}:8282"
     volumes:
       - slm-server-data:/data
       - slm-run:/run/slm
@@ -109,7 +109,7 @@ services:
       agent:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3300/api/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8282/api/health"]
       interval: 15s
       timeout: 5s
       retries: 5

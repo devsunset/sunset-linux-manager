@@ -16,7 +16,7 @@ Group=sunset-manager
 # 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
 EnvironmentFile="@INSTALL_DIR@/config/server.env"
 WorkingDirectory=@INSTALL_DIR@
-ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
 RestartSec=3
 UMask=0027

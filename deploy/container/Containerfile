@@ -49,13 +49,13 @@ RUN apk add --no-cache bash coreutils wget tini ca-certificates \
 COPY --from=build /out/sunset-linux-manager /usr/local/bin/sunset-linux-manager
 # ADMIN_PASSWORD/AGENT_TOKEN 기본값은 이미지에 없습니다. 실행 시 주입하세요.
 # SEED_DEMO 기본값은 꺼짐입니다. 데모 계정은 명시적으로 켠 경우에만 생깁니다.
-ENV SERVER_HOST=0.0.0.0 SERVER_PORT=3300 DATA_DIR=/data \
+ENV SERVER_HOST=0.0.0.0 SERVER_PORT=8282 DATA_DIR=/data \
     FILES_ROOT=/data/files AGENT_SOCKET=/run/slm/agent.sock \
     SEED_DEMO=0 DEMO_MODE=0 AGENT_MODE=mock \
     AGENT_STATE_FILE=/data/agent-state.json AGENT_TERMINAL_CWD=/home/demo
 USER sunset-manager
-EXPOSE 3300
+EXPOSE 8282
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD wget -q -O /dev/null http://127.0.0.1:3300/api/health || exit 1
+  CMD wget -q -O /dev/null http://127.0.0.1:8282/api/health || exit 1
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/sunset-linux-manager"]
 CMD ["serve"]

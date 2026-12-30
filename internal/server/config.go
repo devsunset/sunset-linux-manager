@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
+
+	"github.com/devsunset/sunset-linux-manager/internal/appconfig"
 )
 
-// Node판 apps/server/src/config.ts와 동일한 환경변수 계약.
+// 설정 우선순위: 기본값 < 설치 폴더 config.xml < 환경변수.
+// 비밀값은 config.xml에 없고 환경변수 또는 0600 비밀 파일에서 읽는다.
 type serverConfig struct {
+	configPath          string
 	port                int
 	host                string
 	dataDir             string
@@ -27,13 +29,25 @@ type serverConfig struct {
 	consoleDist         string
 	bcryptRounds        int
 	logger              bool
+	logLevel            string
+	logDir              string
 	cookieSecure        bool
 	trustProxy          bool
+	allowRoot           bool
 	maxUploadBytes      int64
 	uploadQuotaBytes    int64
 	unzipMaxBytes       int64
 	auditRetentionDays  int
+	trashRetentionDays  int
+	shareDefaultDays    int
+	siteName            string
+	terminalEnabled     bool
+	defaultLanguage     string
+	defaultSkin         string
 	secretEncryptionKey string
+	// syncSettings는 기동 시 config.xml의 화면 설정을 DB에 반영할지 여부다.
+	// 콘솔 설정 화면 변경은 즉시 DB에 반영되지만, 재기동하면 config.xml이 기준이다.
+	syncSettings bool
 }
 
 const (
@@ -43,7 +57,6 @@ const (
 )
 
 // parseBooleanEnv는 boolean 환경변수를 명시적으로 파싱한다.
-// 그 외 값은 조용히 true로 해석하지 않고 기동을 거부한다.
 func parseBooleanEnv(name, value string, present bool, defaultValue bool) (bool, error) {
 	if !present || value == "" {
 		return defaultValue, nil
@@ -55,17 +68,6 @@ func parseBooleanEnv(name, value string, present bool, defaultValue bool) (bool,
 		return false, nil
 	}
 	return false, fmt.Errorf("[server] 환경변수 %s 값이 올바르지 않습니다: %q (true/false 중 하나여야 합니다)", name, value)
-}
-
-func parseIntEnv(name, value string, present bool, defaultValue, min, max int64) (int64, error) {
-	if !present || value == "" {
-		return defaultValue, nil
-	}
-	parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-	if err != nil || parsed < min || parsed > max {
-		return 0, fmt.Errorf("[server] 환경변수 %s 값이 올바르지 않습니다: %q (%d~%d 정수여야 합니다)", name, value, min, max)
-	}
-	return parsed, nil
 }
 
 // assertLoopbackAgentURL은 에이전트 TCP를 loopback으로 제한한다.
@@ -92,28 +94,25 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-// assertProductionSecrets는 운영 모드(데모 아님)에서 기본 비밀값 기동을 거부하고,
-// 데모 모드는 알려진 데모 비밀번호 때문에 loopback 바인딩에서만 허용한다.
+// assertProductionSecrets는 운영 모드에서 기본 비밀값 기동을 거부하고,
+// 데모 모드는 loopback 바인딩에서만 허용한다.
 func assertProductionSecrets(cfg *serverConfig) error {
 	if cfg.demoMode {
-		// 컨테이너 안에서는 포트 게시를 받으려면 0.0.0.0 바인딩이 필요하다.
-		// DEMO_CONTAINER_BIND=1은 호스트 쪽 게시가 loopback으로 제한됨을
-		// 전제로 명시적으로 켜는 예외다(compose 기본 BIND_HOST=127.0.0.1).
 		if !isLoopbackHost(cfg.host) && !(cfg.demoContainerBind && cfg.host == "0.0.0.0") {
 			return fmt.Errorf("[server] 데모 모드는 loopback(127.0.0.1/localhost/::1) 바인딩에서만 허용합니다. " +
 				"데모 비밀번호는 알려진 값이므로 외부에 공개할 수 없습니다. " +
-				"운영으로 실행하려면 SEED_DEMO=false와 강한 ADMIN_PASSWORD/AGENT_TOKEN을 설정하세요.")
+				"운영으로 실행하려면 config.xml의 seedDemo/demoMode를 false로 바꾸고 강한 관리자 비밀번호를 설정하세요.")
 		}
 		return nil
 	}
 	if cfg.adminPassword == "" || cfg.adminPassword == defaultAdminPassword {
 		return fmt.Errorf("[server] 운영 모드에서는 기본 관리자 비밀번호로 기동할 수 없습니다. " +
-			"ADMIN_PASSWORD에 설치 시 생성한 강한 비밀번호를 설정하세요. " +
-			"데모로 실행하려면 SEED_DEMO=true를 명시하세요.")
+			"설치 스크립트가 만든 비밀 파일(config/server.env)의 ADMIN_PASSWORD를 확인하세요. " +
+			"데모로 실행하려면 config.xml의 seedDemo를 true로 명시하세요.")
 	}
 	if cfg.agentToken == "" || cfg.agentToken == defaultAgentToken {
 		return fmt.Errorf("[server] 운영 모드에서는 기본 에이전트 토큰으로 기동할 수 없습니다. " +
-			"AGENT_TOKEN에 설치 시 생성한 무작위 토큰(16자 이상)을 설정하세요.")
+			"비밀 파일(config/agent.env)의 AGENT_TOKEN(16자 이상)을 확인하세요.")
 	}
 	if len(cfg.agentToken) < 16 {
 		return fmt.Errorf("[server] 운영 모드에서는 AGENT_TOKEN이 16자 이상이어야 합니다.")
@@ -123,135 +122,58 @@ func assertProductionSecrets(cfg *serverConfig) error {
 
 type envLookup func(string) (string, bool)
 
-func loadConfig(lookup envLookup) (*serverConfig, error) {
-	get := func(name string) (string, bool) { return lookup(name) }
-	getOr := func(name, fallback string) string {
-		if value, ok := lookup(name); ok {
-			return value
+func fromAppConfig(app *appconfig.Config) (*serverConfig, error) {
+	if app.AgentTCPURL != "" {
+		if _, err := assertLoopbackAgentURL(app.AgentTCPURL); err != nil {
+			return nil, err
 		}
-		return fallback
 	}
-
-	dataDirRaw := getOr("DATA_DIR", "./data")
-	dataDir, err := filepath.Abs(dataDirRaw)
-	if err != nil {
-		return nil, err
+	adminPassword := app.AdminPassword
+	if adminPassword == "" {
+		adminPassword = defaultAdminPassword
 	}
-	seedDemoValue, seedDemoPresent := get("SEED_DEMO")
-	seedDemo, err := parseBooleanEnv("SEED_DEMO", seedDemoValue, seedDemoPresent, false)
-	if err != nil {
-		return nil, err
-	}
-	demoValue, demoPresent := get("DEMO_MODE")
-	demoMode, err := parseBooleanEnv("DEMO_MODE", demoValue, demoPresent, seedDemo)
-	if err != nil {
-		return nil, err
-	}
-	adminUsername := getOr("ADMIN_USERNAME", "admin")
-	if !linuxNamePattern.MatchString(adminUsername) {
-		return nil, fmt.Errorf("[server] ADMIN_USERNAME 형식이 올바르지 않습니다: %q", adminUsername)
-	}
-	adminPassword := getOr("ADMIN_PASSWORD", defaultAdminPassword)
 	if hasControlChars(adminPassword) {
 		return nil, fmt.Errorf("[server] ADMIN_PASSWORD에 제어문자를 사용할 수 없습니다.")
 	}
-	agentToken := getOr("AGENT_TOKEN", defaultAgentToken)
-	agentTCPURL := getOr("AGENT_TCP_URL", "")
-	if agentTCPURL != "" {
-		if _, err := assertLoopbackAgentURL(agentTCPURL); err != nil {
-			return nil, err
-		}
+	agentToken := app.AgentToken
+	if agentToken == "" {
+		agentToken = defaultAgentToken
 	}
-
-	intEnv := func(name string, def, min, max int64) (int64, error) {
-		value, present := get(name)
-		return parseIntEnv(name, value, present, def, min, max)
-	}
-	boolEnv := func(name string, def bool) (bool, error) {
-		value, present := get(name)
-		return parseBooleanEnv(name, value, present, def)
-	}
-
-	port, err := intEnv("SERVER_PORT", 3300, 0, 65535)
-	if err != nil {
-		return nil, err
-	}
-	sessionHours, err := intEnv("SESSION_HOURS", 12, 1, 24*30)
-	if err != nil {
-		return nil, err
-	}
-	bcryptRounds, err := intEnv("BCRYPT_ROUNDS", 10, 4, 15)
-	if err != nil {
-		return nil, err
-	}
-	maxUpload, err := intEnv("MAX_UPLOAD_BYTES", defaultMaxUploadBytes, 1024, 10*1024*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	uploadQuota, err := intEnv("UPLOAD_QUOTA_BYTES", defaultUploadQuotaBytes, 0, 1024*1024*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	unzipMax, err := intEnv("UNZIP_MAX_BYTES", defaultUnzipMaxBytes, 1024*1024, 100*1024*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	auditRetention, err := intEnv("AUDIT_RETENTION_DAYS", 365, 0, 36500)
-	if err != nil {
-		return nil, err
-	}
-	cookieSecure, err := boolEnv("COOKIE_SECURE", false)
-	if err != nil {
-		return nil, err
-	}
-	trustProxy, err := boolEnv("TRUST_PROXY", false)
-	if err != nil {
-		return nil, err
-	}
-	demoContainerBind, err := boolEnv("DEMO_CONTAINER_BIND", false)
-	if err != nil {
-		return nil, err
-	}
-
-	filesRoot := filepath.Join(dataDir, "files")
-	if value, ok := get("FILES_ROOT"); ok && value != "" {
-		filesRoot, err = filepath.Abs(value)
-		if err != nil {
-			return nil, err
-		}
-	}
-	consoleDist := ""
-	if value, ok := get("CONSOLE_DIST"); ok && value != "" {
-		consoleDist, err = filepath.Abs(value)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	cfg := &serverConfig{
-		port:                int(port),
-		host:                getOr("SERVER_HOST", "127.0.0.1"),
-		dataDir:             dataDir,
-		filesRoot:           filesRoot,
-		agentSocket:         getOr("AGENT_SOCKET", "/tmp/slm-agent.sock"),
-		agentTCPURL:         agentTCPURL,
+		configPath:          app.Path,
+		port:                app.ServerPort,
+		host:                app.ServerHost,
+		dataDir:             app.DataDir,
+		filesRoot:           app.FilesRoot,
+		agentSocket:         app.AgentSocket,
+		agentTCPURL:         app.AgentTCPURL,
 		agentToken:          agentToken,
-		adminUsername:       adminUsername,
+		adminUsername:       app.AdminUsername,
 		adminPassword:       adminPassword,
-		sessionHours:        int(sessionHours),
-		seedDemo:            seedDemo,
-		demoMode:            demoMode,
-		demoContainerBind:   demoContainerBind,
-		consoleDist:         consoleDist,
-		bcryptRounds:        int(bcryptRounds),
-		logger:              getOr("LOG_LEVEL", "") != "silent",
-		cookieSecure:        cookieSecure,
-		trustProxy:          trustProxy,
-		maxUploadBytes:      maxUpload,
-		uploadQuotaBytes:    uploadQuota,
-		unzipMaxBytes:       unzipMax,
-		auditRetentionDays:  int(auditRetention),
-		secretEncryptionKey: getOr("SECRET_ENCRYPTION_KEY", ""),
+		sessionHours:        app.SessionHours,
+		seedDemo:            app.SeedDemo,
+		demoMode:            app.DemoMode,
+		demoContainerBind:   app.DemoContainerBind,
+		consoleDist:         app.ConsoleDir,
+		bcryptRounds:        app.BcryptRounds,
+		logger:              app.LogLevel != "silent",
+		logLevel:            app.LogLevel,
+		logDir:              app.LogDir,
+		cookieSecure:        app.CookieSecure,
+		trustProxy:          app.TrustProxy,
+		allowRoot:           app.AllowRoot,
+		maxUploadBytes:      app.MaxUploadBytes,
+		uploadQuotaBytes:    app.UploadQuotaBytes,
+		unzipMaxBytes:       app.UnzipMaxBytes,
+		auditRetentionDays:  app.AuditRetentionDays,
+		trashRetentionDays:  app.TrashRetentionDays,
+		shareDefaultDays:    app.ShareDefaultDays,
+		siteName:            app.SiteName,
+		terminalEnabled:     app.TerminalEnabled,
+		defaultLanguage:     app.DefaultLanguage,
+		defaultSkin:         app.DefaultSkin,
+		secretEncryptionKey: app.SecretEncryptionKey,
+		syncSettings:        true,
 	}
 	if err := assertProductionSecrets(cfg); err != nil {
 		return nil, err
@@ -259,19 +181,50 @@ func loadConfig(lookup envLookup) (*serverConfig, error) {
 	return cfg, nil
 }
 
-// checkRootPolicy는 root 실행 거부 정책이다. ALLOW_ROOT=1은 개발용 예외다.
+// loadConfig는 환경변수만으로 설정을 만든다(테스트·컨테이너 경로).
+func loadConfig(lookup envLookup) (*serverConfig, error) {
+	app := appconfig.Defaults("")
+	// 환경변수만 쓰는 경로의 기존 기본값 유지: 데이터는 ./data,
+	// 에이전트 소켓은 /tmp/slm-agent.sock이다.
+	cwd, _ := os.Getwd()
+	app.DataDir = cwd + string(os.PathSeparator) + "data"
+	app.FilesRoot = app.DataDir + string(os.PathSeparator) + "files"
+	app.AgentSocket = "/tmp/slm-agent.sock"
+	if err := app.ApplyEnv(lookup); err != nil {
+		return nil, err
+	}
+	app.LoadSecrets(lookup)
+	if err := app.Validate(); err != nil {
+		return nil, err
+	}
+	return fromAppConfig(app)
+}
+
+// loadConfigFromArgs는 config.xml + 환경변수로 설정을 만든다.
+func loadConfigFromArgs(args []string) (*serverConfig, error) {
+	explicit, rest, err := appconfig.ParseConfigArg(args)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) > 0 {
+		return nil, fmt.Errorf("알 수 없는 serve 인자입니다: %s (사용법: serve [--config config.xml])", strings.Join(rest, " "))
+	}
+	app, err := appconfig.Load(explicit, os.LookupEnv)
+	if err != nil {
+		return nil, err
+	}
+	return fromAppConfig(app)
+}
+
+// checkRootPolicy는 root 실행 거부 정책이다. allowRoot는 개발용 예외다.
 func checkRootPolicy(uid int, allowRoot string) (ok bool, warning string, message string) {
 	if uid != 0 {
 		return true, "", ""
 	}
-	if allowRoot == "1" {
-		return true, "[server] 경고: ALLOW_ROOT=1 로 root 실행을 허용했습니다. 개발 환경에서만 사용하세요. 운영에서는 비특권 전용 계정으로 실행해야 합니다.", ""
+	if allowRoot == "1" || strings.EqualFold(allowRoot, "true") {
+		return true, "[server] 경고: allowRoot로 root 실행을 허용했습니다. 개발 환경에서만 사용하세요. 운영에서는 비특권 전용 계정으로 실행해야 합니다.", ""
 	}
 	return false, "", "[server] 오류: SUNSET Linux Manager 서버는 root로 실행할 수 없습니다. " +
 		"웹/API는 비특권 전용 계정으로 실행하고, root 작업은 특권 에이전트만 수행합니다. " +
-		"개발 환경에서 꼭 필요하면 ALLOW_ROOT=1 을 설정하세요."
-}
-
-func osEnvLookup(name string) (string, bool) {
-	return os.LookupEnv(name)
+		"개발 환경에서 꼭 필요하면 config.xml의 server.allowRoot를 true로 설정하세요."
 }

@@ -111,7 +111,7 @@ if not exist .env (
   if "%DEMO%"=="1" set SEED_VALUE=1
   > .env echo # SUNSET Linux Manager 로컬 설정 - install이 생성했습니다. 비밀값을 공유하거나 커밋하지 마십시오.
   >> .env echo COMPOSE_PROJECT_NAME=!DEFAULT_PROJECT!
-  >> .env echo CONSOLE_PORT=3300
+  >> .env echo CONSOLE_PORT=8282
   >> .env echo BIND_HOST=127.0.0.1
   >> .env echo AGENT_MODE=mock
   >> .env echo AGENT_TOKEN=!TOKEN!
@@ -122,7 +122,7 @@ if not exist .env (
 ) else (
   echo [install] 기존 .env를 재사용합니다. 빠진 키만 보완합니다.
   call :ensure_key COMPOSE_PROJECT_NAME !DEFAULT_PROJECT!
-  call :ensure_key CONSOLE_PORT 3300
+  call :ensure_key CONSOLE_PORT 8282
   call :ensure_key BIND_HOST 127.0.0.1
   call :ensure_key AGENT_MODE mock
   call :ensure_key ADMIN_USERNAME admin
@@ -164,7 +164,7 @@ if errorlevel 1 echo [install] 주의: .env ACL 제한에 실패했습니다. �
 call :read_env COMPOSE_PROJECT_NAME PROJECT
 if not defined PROJECT set PROJECT=!DEFAULT_PROJECT!
 call :read_env CONSOLE_PORT CONSOLE_PORT_NOW
-if not defined CONSOLE_PORT_NOW set CONSOLE_PORT_NOW=3300
+if not defined CONSOLE_PORT_NOW set CONSOLE_PORT_NOW=8282
 call :read_env ADMIN_USERNAME ADMIN_USER_NOW
 if not defined ADMIN_USER_NOW set ADMIN_USER_NOW=admin
 

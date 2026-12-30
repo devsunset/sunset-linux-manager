@@ -15,7 +15,7 @@
 런타임 의존성(Node.js 등)은 없습니다.
 
 ```
-브라우저 ── HTTPS(프록시)/HTTP 3300 ──▶ sunset-linux-manager serve
+브라우저 ── HTTPS(프록시)/HTTP 8282 ──▶ sunset-linux-manager serve
                                           (비특권 전용 계정, 콘솔 내장)
                                           │  Unix 소켓 + 토큰 + 허용목록
                                           ▼
@@ -69,7 +69,7 @@
 ## 설치 형태
 
 - **설치(기본)**: 설치 스크립트 `install.sh` 하나만 내려받아
-  실행하면 실행 폴더에 바이너리·`config/`·`data/`·`logs/`·`run/`과
+  실행하면 실행 폴더에 바이너리·`config.xml`·`config/`(비밀값)·`data/`·`logs/`·`run/`과
   `start.sh`·`stop.sh`·`restart.sh`·`status.sh`가 갖춰집니다.
   `/usr` 쪽에 복사하지 않으며 폴더 하나로 관리·이동·삭제가 됩니다.
   Linux+systemd에서는 호스트 설치로 systemd 유닛 2개를 등록하고

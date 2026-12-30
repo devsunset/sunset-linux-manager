@@ -87,6 +87,9 @@ function Logo() {
 }
 
 export default function App() {
+  // 개인 선택(localStorage)이 없을 때만 config.xml 기본 언어·스킨을 적용합니다.
+  const hadStoredLang = useRef(localStorage.getItem("slm-lang") !== null);
+  const hadStoredSkin = useRef(localStorage.getItem("slm-skin") !== null);
   const [lang, setLang] = useState<Lang>(initialLang);
   const [skin, setSkin] = useState<Skin>(initialSkin);
   const { toast, confirm, overlay, t } = useToastConfirm(lang);
@@ -139,6 +142,28 @@ export default function App() {
     localStorage.setItem("slm-lang", lang);
   }, [lang]);
   useEffect(() => { document.title = settings.siteName || "SUNSET Linux Manager"; }, [settings.siteName]);
+
+  // config.xml 기본값(사이트 이름·언어·스킨)을 로그인 전에도 반영합니다.
+  useEffect(() => {
+    let alive = true;
+    get<AuthConfig>("/api/auth/config")
+      .then((c) => {
+        if (!alive) return;
+        if (!hadStoredLang.current && (c.defaultLanguage === "ko" || c.defaultLanguage === "en")) {
+          setLang(c.defaultLanguage);
+        }
+        if (!hadStoredSkin.current &&
+            (c.defaultSkin === "dark" || c.defaultSkin === "light" || c.defaultSkin === "sunset")) {
+          setSkin(c.defaultSkin);
+        }
+        if (c.siteName) {
+          setSettings((prev) => ({ ...prev, siteName: c.siteName as string,
+            terminalEnabled: c.terminalEnabled ?? prev.terminalEnabled }));
+        }
+      })
+      .catch(() => { /* 기본값 유지 */ });
+    return () => { alive = false; };
+  }, []);
 
   // Session expiry anywhere in the app returns to the login screen.
   useEffect(() => {

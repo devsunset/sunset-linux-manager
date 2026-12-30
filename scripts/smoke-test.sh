@@ -7,7 +7,7 @@
 #     데모 모드 스택용: operator/viewer 로그인 성공과 역할별 차단을 검사합니다.
 # 기본(운영 전제) 모드에서는 데모 계정으로 로그인할 수 없어야 합니다.
 set -euo pipefail
-BASE="${1:-http://127.0.0.1:3300}"
+BASE="${1:-http://127.0.0.1:8282}"
 ADMIN_USER="${SMOKE_ADMIN_USERNAME:-admin}"
 ADMIN_PASSWORD="${SMOKE_ADMIN_PASSWORD:-}"
 DEMO="${SMOKE_DEMO:-0}"

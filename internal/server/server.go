@@ -113,17 +113,20 @@ type countsEntry struct {
 
 // Run은 콘솔+API 서버를 실행한다. ctx가 취소되면 우아하게 종료한다.
 func Run(ctx context.Context, args []string, consoleFS fs.FS, version string) error {
-	_ = args
-	ok, warning, message := checkRootPolicy(os.Getuid(), os.Getenv("ALLOW_ROOT"))
+	cfg, err := loadConfigFromArgs(args)
+	if err != nil {
+		return err
+	}
+	allowRoot := ""
+	if cfg.allowRoot {
+		allowRoot = "1"
+	}
+	ok, warning, message := checkRootPolicy(os.Getuid(), allowRoot)
 	if !ok {
 		return errors.New(message)
 	}
 	if warning != "" {
 		log.Print(warning)
-	}
-	cfg, err := loadConfig(osEnvLookup)
-	if err != nil {
-		return err
 	}
 	application, err := buildApp(cfg, consoleFS, version)
 	if err != nil {
@@ -146,7 +149,7 @@ func Run(ctx context.Context, args []string, consoleFS fs.FS, version string) er
 		for {
 			select {
 			case <-ticker.C:
-				application.db.cleanupExpired(cfg.auditRetentionDays)
+				application.cleanupExpired()
 			case <-cleanupDone:
 				return
 			}
@@ -154,7 +157,11 @@ func Run(ctx context.Context, args []string, consoleFS fs.FS, version string) er
 	}()
 	defer close(cleanupDone)
 
-	log.Printf("[server] SUNSET Linux Manager 시작: http://localhost:%d (files=%s)", cfg.port, cfg.filesRoot)
+	configLabel := cfg.configPath
+	if configLabel == "" {
+		configLabel = "(기본값+환경변수)"
+	}
+	log.Printf("[server] SUNSET Linux Manager 시작: http://localhost:%d (config=%s, files=%s)", cfg.port, configLabel, cfg.filesRoot)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	select {
@@ -171,6 +178,29 @@ func Run(ctx context.Context, args []string, consoleFS fs.FS, version string) er
 	}
 }
 
+// cleanupExpired는 만료 세션·감사 로그·오래된 휴지통을 정리한다.
+func (a *app) cleanupExpired() {
+	a.db.cleanupExpired(a.cfg.auditRetentionDays)
+	if a.cfg.trashRetentionDays > 0 {
+		cutoff := formatISO(time.Now().Add(-time.Duration(a.cfg.trashRetentionDays) * 24 * time.Hour))
+		rows, err := a.db.raw.Query("SELECT id FROM trash WHERE deleted_at < ?", cutoff)
+		if err == nil {
+			var ids []string
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+			for _, id := range ids {
+				_ = os.RemoveAll(filepath.Join(a.cfg.dataDir, "trash", id))
+				_, _ = a.db.raw.Exec("DELETE FROM trash WHERE id = ?", id)
+			}
+		}
+	}
+}
+
 func buildApp(cfg *serverConfig, consoleFS fs.FS, version string) (*app, error) {
 	// 운영 모드 기본 비밀값 기동 거부(loadConfig를 거치지 않은 경우도 방어).
 	if err := assertProductionSecrets(cfg); err != nil {
@@ -183,6 +213,18 @@ func buildApp(cfg *serverConfig, consoleFS fs.FS, version string) (*app, error) 
 	if err := db.seed(cfg); err != nil {
 		db.close()
 		return nil, err
+	}
+	if cfg.syncSettings {
+		// config.xml이 기준이다. 콘솔 설정 화면 변경은 즉시 반영되지만
+		// 재기동하면 config.xml 값으로 돌아간다.
+		terminal := "0"
+		if cfg.terminalEnabled {
+			terminal = "1"
+		}
+		_ = db.setSetting("siteName", cfg.siteName)
+		_ = db.setSetting("terminalEnabled", terminal)
+		_ = db.setSetting("sessionHours", strconv.Itoa(cfg.sessionHours))
+		_ = db.setSetting("uploadQuotaMb", strconv.FormatInt(cfg.uploadQuotaBytes/(1024*1024), 10))
 	}
 	if err := os.MkdirAll(cfg.filesRoot, 0o700); err != nil {
 		db.close()

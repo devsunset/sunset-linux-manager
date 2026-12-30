@@ -836,7 +836,7 @@ func (a *app) handleShareCreate(w http.ResponseWriter, r *http.Request, account 
 	if !info.Mode().IsRegular() {
 		return badRequest("파일만 공유할 수 있습니다.")
 	}
-	days := 7
+	days := a.cfg.shareDefaultDays
 	if body.ExpiresInDays != nil {
 		days = *body.ExpiresInDays
 	}

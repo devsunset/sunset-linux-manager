@@ -9,7 +9,7 @@
 #
 # 설치 위치는 스크립트를 실행한 폴더입니다(바이너리·config·data·logs·
 # run·systemd 사본이 그 아래 모입니다). 기본 제거는 되돌릴 수 있게
-# 설정(config/, 비밀값 포함)과 데이터(data/)와 전용 계정을 남깁니다.
+# 설정(config.xml과 config/ 비밀값)과 데이터(data/)와 전용 계정을 남깁니다.
 # 다시 설치하면 기존 비밀값과 데이터로 이어서 동작합니다.
 # --purge는 그 전부를 지웁니다. 설치 폴더 자체와 리눅스 사용자 홈
 # 디렉터리는 어떤 경우에도 건드리지 않습니다.
@@ -107,7 +107,7 @@ rm -rf "$RUN_DIR"
 
 if [ "$PURGE" -eq 1 ]; then
   rm -rf "$ETC_DIR" "$DATA_DIR" "$LOG_DIR"
-  rm -f "$INSTALL_DIR/SHA256SUMS"
+  rm -f "$INSTALL_DIR/SHA256SUMS" "$INSTALL_DIR/config.xml"
   log "설정과 데이터, 로그를 제거했습니다."
   if [ -z "$PREFIX" ]; then
     if id sunset-manager >/dev/null 2>&1; then
@@ -121,7 +121,7 @@ if [ "$PURGE" -eq 1 ]; then
   echo "SUNSET Linux Manager를 완전히 제거했습니다. 설치 폴더와 리눅스 사용자 홈은 그대로입니다."
 else
   echo "SUNSET Linux Manager 서비스를 제거했습니다."
-  echo "남은 것: 설정 $ETC_DIR, 데이터 $DATA_DIR, 로그 $LOG_DIR, 전용 계정 sunset-manager"
+  echo "남은 것: 설정 $INSTALL_DIR/config.xml, 비밀값 $ETC_DIR, 데이터 $DATA_DIR, 로그 $LOG_DIR, 전용 계정 sunset-manager"
   echo "전부 지우려면: sudo scripts/uninstall.sh --purge"
   echo "다시 설치하면 기존 비밀값과 데이터로 이어서 동작합니다."
 fi

@@ -441,9 +441,17 @@ func (db *database) seed(cfg *serverConfig) error {
 			return err
 		}
 	}
+	siteName := cfg.siteName
+	if siteName == "" {
+		siteName = "SUNSET Linux Manager"
+	}
+	terminal := "1"
+	if cfg.syncSettings && !cfg.terminalEnabled {
+		terminal = "0"
+	}
 	for key, value := range map[string]string{
-		"siteName":        "SUNSET Linux Manager",
-		"terminalEnabled": "1",
+		"siteName":        siteName,
+		"terminalEnabled": terminal,
 		"sessionHours":    fmt.Sprintf("%d", cfg.sessionHours),
 	} {
 		if _, err := db.raw.Exec("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", key, value); err != nil {
