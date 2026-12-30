@@ -88,6 +88,8 @@ jobs:
       - name: amd64/arm64 바이너리 빌드 (콘솔 embed, 버전 주입)
         run: |
           bash scripts/build.sh --arch all --version "${{ steps.tag.outputs.tag }}"
+          cp full-setup.sh scripts/install.sh dist/
+          (cd dist && sha256sum full-setup.sh install.sh >> SHA256SUMS)
           ls -l dist/
           (cd dist && sha256sum -c SHA256SUMS)
           file dist/sunset-linux-manager-${{ steps.tag.outputs.tag }}-linux-amd64 | grep -q 'x86-64'
@@ -126,23 +128,26 @@ jobs:
           cat > /tmp/release-notes.md <<EOF
           SUNSET Linux Manager $TAG
 
-          ## 설치 방법 (둘 다 됩니다)
+          ## 설치 방법 (두 스크립트, 역할 구분)
 
-          ### 1. 미리 빌드된 바이너리 다운로드 설치 (기본, 권장)
-          고객 리눅스에 Go/Node가 없어도 됩니다. 체크섬을 검증한 뒤 설치합니다.
+          ### 1. 설치 스크립트 full-setup.sh (기본, 권장)
+          파일 하나만 내려받아 실행하면 바이너리를 다운로드해
+          실행 폴더에 구동 환경을 갖추고 기동합니다.
+          고객 리눅스에 Go/Node가 없어도 됩니다.
 
           \`\`\`bash
-          git clone https://github.com/devsunset/sunset-linux-manager.git
-          cd sunset-linux-manager
-          ./full-setup.sh                 # 최신 릴리스 다운로드 설치
-          ./full-setup.sh --version $TAG  # 이 버전으로 고정 설치
+          curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/full-setup.sh -o full-setup.sh
+          bash full-setup.sh                  # 최신 릴리스 다운로드 설치+기동
+          bash full-setup.sh --version $TAG   # 이 버전으로 고정 설치
+          ./start.sh ./stop.sh ./restart.sh ./status.sh
           \`\`\`
 
-          ### 2. 소스에서 빌드해 설치
-          Go와 Node.js가 필요합니다.
+          ### 2. 빌드 스크립트 scripts/build.sh (소스 빌드)
+          소스에서 바이너리 파일만 만듭니다. 설치·기동은 하지 않습니다.
+          Go와 Node.js가 필요합니다. 빌드해 설치까지 하려면:
 
           \`\`\`bash
-          ./full-setup.sh --from-source
+          bash full-setup.sh --from-source
           \`\`\`
 
           자산: amd64/arm64 정적 바이너리와 SHA256SUMS 체크섬 파일입니다.
@@ -151,11 +156,13 @@ jobs:
             gh release upload "$TAG" \
               "dist/sunset-linux-manager-$TAG-linux-amd64" \
               "dist/sunset-linux-manager-$TAG-linux-arm64" \
+              dist/full-setup.sh dist/install.sh \
               dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" \
               "dist/sunset-linux-manager-$TAG-linux-amd64" \
               "dist/sunset-linux-manager-$TAG-linux-arm64" \
+              dist/full-setup.sh dist/install.sh \
               dist/SHA256SUMS \
               --title "SUNSET Linux Manager $TAG" \
               --notes-file /tmp/release-notes.md \

@@ -16,3 +16,17 @@ coverage/
 apps/console/dist/
 # 로컬 실행(full-setup --local) 로그·pid
 .slmtmp/
+
+# 설치 폴더가 저장소 루트인 경우의 산출물 (실행 경로 설치)
+/sunset-linux-manager
+/sunset-linux-manager-*-linux-*
+/SHA256SUMS
+/config/
+/logs/
+/run/
+/systemd/
+/.source/
+start.sh
+stop.sh
+restart.sh
+status.sh

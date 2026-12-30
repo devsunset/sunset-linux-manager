@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
-# SUNSET Linux Manager 단일 바이너리 빌드
+# SUNSET Linux Manager 빌드 스크립트 (소스에서 바이너리 생성 전용)
+#
+# 역할 구분:
+#   - 이 스크립트(scripts/build.sh): 소스를 빌드해 바이너리 파일만
+#     만듭니다. 설치·기동은 하지 않습니다. Go+Node가 필요합니다.
+#   - 설치 스크립트(full-setup.sh): 파일 하나만 내려받아 실행하면
+#     릴리스 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고
+#     기동까지 합니다. --from-source 를 주면 이 빌드 스크립트를
+#     이용해 소스 빌드 설치를 합니다.
 #
 #   콘솔(React) 빌드 -> internal/consoleassets/dist/ 로 복사(go:embed)
 #   -> CGO_ENABLED=0 정적 Go 바이너리 빌드 -> 체크섬 파일 생성

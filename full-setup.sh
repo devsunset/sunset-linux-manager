@@ -1,83 +1,96 @@
 #!/usr/bin/env bash
-# SUNSET Linux Manager 원클릭 셋업 (단일 바이너리 방식)
+# SUNSET Linux Manager 설치 스크립트 (단독 부트스트랩)
 #
-# 기본 설치는 리눅스 호스트에 바이너리를 직접 설치하는 방식입니다.
-# 바이너리를 얻는 방법은 두 가지이며 둘 다 완전히 동작합니다.
-#   기본: 미리 빌드된 릴리스 바이너리 다운로드 + 체크섬 검증
-#         (고객 리눅스에 Go/Node가 없어도 됩니다)
-#   --from-source: 소스에서 직접 빌드 (Go+Node 필요)
+# 이 파일 하나만 내려받아 리눅스에서 실행하면 됩니다. 저장소 전체를
+# 클론할 필요가 없습니다. 실행한 폴더에 구동에 필요한 전부가 갖춰집니다.
+#   <실행 폴더>/sunset-linux-manager   바이너리 (릴리스 다운로드+체크섬 검증)
+#   <실행 폴더>/config/                설정·비밀값 (0600)
+#   <실행 폴더>/data/                  데이터
+#   <실행 폴더>/logs/                  로그
+#   <실행 폴더>/run/                   소켓·PID 파일
+#   <실행 폴더>/start.sh stop.sh restart.sh status.sh   실행/종료 스크립트
+#   <실행 폴더>/systemd/               systemd 유닛 사본 (호스트 설치 시)
 #
-#   ./full-setup.sh            Linux+systemd: 호스트 설치(scripts/install.sh,
-#                              실제 리눅스 계정 관리, sudo 필요)
+# 역할 구분:
+#   - 설치 스크립트(이 파일, full-setup.sh): 바이너리를 내려받아
+#     실행 폴더에 구동 환경을 갖추고 기동까지 합니다. Go/Node 불필요.
+#   - 빌드 스크립트(scripts/build.sh): 소스에서 바이너리 파일만
+#     만듭니다. 설치·기동은 하지 않습니다. Go+Node 필요.
+#   소스 빌드 설치를 원하면 --from-source 를 쓰세요. 저장소 체크아웃이
+#   없으면 소스를 내려받아 빌드합니다.
+#
+# 사용법:
+#   ./full-setup.sh            기본 설치+기동
+#                              Linux+systemd: 호스트 설치(실제 계정 관리, sudo)
 #                              Linux(systemd 없음): 로컬 실행(가상 계정 mock)
-#                              macOS/Windows Git Bash: Podman 스택(보조 경로)
-#   ./full-setup.sh --demo     데모 계정을 명시적으로 켜고 loopback으로 고정
-#                              (로컬/Podman 실행 전용, 호스트 설치에는 없음)
-#   ./full-setup.sh --local    systemd 설치 없이 현재 계정으로 로컬 실행
-#   ./full-setup.sh --host     호스트 설치 강제
-#   ./full-setup.sh --podman   Podman compose 스택으로 실행(보조 경로)
-#   ./full-setup.sh --stop     실행 중인 로컬/Podman 스택 중지
-#   ./full-setup.sh --reset    로컬/Podman 데이터와 .env를 지우고 새로 설치
-#                              (확인 프롬프트 기본값은 취소입니다)
-#   ./full-setup.sh --yes      확인 프롬프트 없이 진행(--reset과 함께)
-#   ./full-setup.sh --from-source  소스에서 빌드해 설치 (기본은 릴리스 다운로드)
-#   ./full-setup.sh --version v1.0.0  다운로드할 릴리스 버전 고정
-#   ./full-setup.sh --skip-build  다운로드/빌드 생략 (dist/ 바이너리 재사용)
+#   ./full-setup.sh --local    systemd 없이 현재 계정으로 로컬 실행
+#   ./full-setup.sh --host     호스트 설치 강제 (systemd 등록)
+#   ./full-setup.sh --demo     데모 계정 포함, loopback 전용 (로컬 전용)
+#   ./full-setup.sh --version v1.0.0   다운로드할 릴리스 버전 고정
+#   ./full-setup.sh --from-source      소스에서 빌드해 설치 (Go+Node 필요)
+#   ./full-setup.sh --skip-build       기존 바이너리 재사용
+#   ./full-setup.sh --install-dir DIR  설치 폴더 지정 (기본: 실행 경로)
 #   ./full-setup.sh --port N   콘솔 포트 지정 (기본 3300)
+#   ./full-setup.sh --stop     실행 중지
+#   ./full-setup.sh --reset    설정·데이터를 지우고 새로 설치 (확인 필요)
+#   ./full-setup.sh --yes      확인 프롬프트 없이 진행 (--reset과 함께)
+#   ./full-setup.sh --podman   Podman 스택 (저장소 체크아웃에서만, 보조 경로)
 #
 # 공통 원칙:
-# - 데모 계정(operator/viewer)은 기본으로 만들지 않습니다(SEED_DEMO=0).
-# - 관리자 비밀번호와 에이전트 토큰은 CSPRNG로 무작위 생성합니다.
-#   기본 비밀번호는 없습니다. 생성된 비밀번호는 완료 안내에서 한 번만
-#   표시됩니다.
-# - 로컬/Podman 실행은 loopback(127.0.0.1)에만 바인딩합니다.
-# - 로컬/Podman 에이전트는 가상 계정(mock) 모드입니다. 실제 호스트
-#   계정은 호스트 설치(--host)에서만 관리합니다.
-# 여러 번 실행해도 안전합니다(멱등).
+# - 데모 계정은 기본으로 만들지 않습니다(SEED_DEMO=0).
+# - 관리자 비밀번호와 에이전트 토큰은 무작위 생성합니다. 기본값은
+#   없습니다. 생성된 비밀번호는 완료 안내에서 한 번만 표시됩니다.
+# - 로컬 실행은 loopback(127.0.0.1)에만 바인딩합니다.
+# 여러 번 실행해도 안전합니다(멱등, 기존 비밀값·데이터 보존).
 set -uo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-cd "$ROOT" || exit 1
-COMPOSE_FILE="deploy/podman/compose.yaml"
-ENV_FILE=".env"
-LOCAL_DIR="$ROOT/data/local"
-ASSUME_YES=0
-RESET=0
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# 저장소 체크아웃 안에서 실행 중인지 판별합니다. 단독 실행이면 비어 있습니다.
+REPO=""
+if [ -f "$SCRIPT_DIR/scripts/install.sh" ] && [ -f "$SCRIPT_DIR/go.mod" ]; then
+  REPO="$SCRIPT_DIR"
+fi
+INSTALL_DIR="${SLM_INSTALL_DIR:-$PWD}"
+MODE=""
 DEMO=0
 STOP=0
-SKIP_BUILD=0
+RESET=0
+ASSUME_YES=0
 FROM_SOURCE=0
+SKIP_BUILD=0
 VERSION="${SLM_VERSION:-}"
-MODE=""
 PORT=""
-COMPOSE=()
 NEW_ADMIN_PASSWORD=""
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --yes|-y) ASSUME_YES=1 ;;
-    --reset) RESET=1 ;;
-    --demo) DEMO=1 ;;
-    --stop) STOP=1 ;;
-    --skip-build) SKIP_BUILD=1 ;;
-    --from-source) FROM_SOURCE=1 ;;
-    --version) [ $# -ge 2 ] || { echo "--version 값이 필요합니다." >&2; exit 2; }; VERSION="$2"; shift ;;
-    --version=*) VERSION="${1#--version=}" ;;
-    --local) MODE="local" ;;
-    --host) MODE="host" ;;
-    --podman) MODE="podman" ;;
-    --port)
-      [ $# -ge 2 ] || { echo "--port 값이 필요합니다." >&2; exit 2; }
-      PORT="$2"; shift ;;
-    --port=*) PORT="${1#--port=}" ;;
-    --help|-h) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
-    *) echo "알 수 없는 옵션입니다: $1 (--help 참고)" >&2; exit 2 ;;
-  esac
-  shift
-done
+RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-linux-manager/releases}"
+RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
+SOURCE_REPO_URL="${SLM_SOURCE_REPO_URL:-https://github.com/devsunset/sunset-linux-manager.git}"
 
 log() { echo "[full-setup] $*"; }
 warn() { echo "[full-setup] 주의: $*" >&2; }
 die() { echo "[full-setup] 실패: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --local) MODE="local" ;;
+    --host) MODE="host" ;;
+    --podman) MODE="podman" ;;
+    --demo) DEMO=1 ;;
+    --stop) STOP=1 ;;
+    --reset) RESET=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    --from-source) FROM_SOURCE=1 ;;
+    --skip-build) SKIP_BUILD=1 ;;
+    --version) [ $# -ge 2 ] || die "--version 값이 필요합니다."; VERSION="$2"; shift ;;
+    --version=*) VERSION="${1#--version=}" ;;
+    --install-dir) [ $# -ge 2 ] || die "--install-dir 값이 필요합니다."; INSTALL_DIR="$2"; shift ;;
+    --install-dir=*) INSTALL_DIR="${1#--install-dir=}" ;;
+    --port) [ $# -ge 2 ] || die "--port 값이 필요합니다."; PORT="$2"; shift ;;
+    --port=*) PORT="${1#--port=}" ;;
+    --help|-h) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
+    *) die "알 수 없는 옵션입니다: $1 (--help 참고)" ;;
+  esac
+  shift
+done
 
 if [ -n "$PORT" ]; then
   case "$PORT" in
@@ -87,151 +100,597 @@ if [ -n "$PORT" ]; then
     die "--port 범위는 1~65535입니다: $PORT"
   fi
 fi
-
 if [ "$FROM_SOURCE" -eq 1 ] && [ -n "$VERSION" ]; then
-  die "--from-source 와 --version 은 함께 쓸 수 없습니다. 소스 빌드 버전은 체크아웃 상태로 정해집니다."
+  die "--from-source 와 --version 은 함께 쓸 수 없습니다."
 fi
 if [ "$SKIP_BUILD" -eq 1 ] && { [ "$FROM_SOURCE" -eq 1 ] || [ -n "$VERSION" ]; }; then
-  die "--skip-build 는 기존 dist/ 바이너리 재사용이라 --from-source/--version 과 함께 쓸 수 없습니다."
+  die "--skip-build 는 기존 바이너리 재사용이라 --from-source/--version 과 함께 쓸 수 없습니다."
 fi
 
+mkdir -p "$INSTALL_DIR" || die "설치 폴더를 만들 수 없습니다: $INSTALL_DIR"
+INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+if [ "${#INSTALL_DIR}" -gt 80 ]; then
+  warn "설치 경로가 깁니다. Unix 소켓 경로 제한(약 107자)에 걸릴 수 있습니다: $INSTALL_DIR/run/agent.sock"
+fi
+
+host_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo amd64 ;;
+    aarch64|arm64) echo arm64 ;;
+    *) echo "" ;;
+  esac
+}
+
 random_secret() {
-  # CSPRNG: openssl rand 또는 /dev/urandom
   if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1";
   else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; echo; fi
 }
-read_env() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+read_env_key() {
+  [ -f "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+quote_env_value() {
+  case "$1" in
+    ''|*" "*|*\"*|*'$'*|*'\'*)
+      printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g')"
+      ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
 set_env_key() {
-  # $1=key $2=value (기존 값 교체, 없으면 추가)
-  if grep -q "^$1=" "$ENV_FILE" 2>/dev/null; then
-    local tmp
-    tmp="$(mktemp)"
-    grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-    echo "$1=$2" >> "$tmp"
-    cat "$tmp" > "$ENV_FILE"
-    rm -f "$tmp"
+  # $1=file $2=key $3=value
+  local file="$1" key="$2" value
+  value="$(quote_env_value "$3")"
+  mkdir -p "$(dirname "$file")"
+  touch "$file"
+  if grep -q "^$key=" "$file" 2>/dev/null; then
+    SLM_VALUE="$value" awk -v k="$key" '
+      BEGIN { v = ENVIRON["SLM_VALUE"] }
+      index($0, k "=") == 1 { print k "=" v; next }
+      { print }
+    ' "$file" > "$file.tmp"
+    cat "$file.tmp" > "$file"
+    rm -f "$file.tmp"
   else
-    echo "$1=$2" >> "$ENV_FILE"
+    echo "$key=$value" >> "$file"
   fi
+}
+
+ensure_env_key() {
+  grep -q "^$2=" "$1" 2>/dev/null || set_env_key "$1" "$2" "$3"
 }
 
 resolve_port() {
   if [ -n "$PORT" ]; then echo "$PORT"; return 0; fi
   local value
-  value="$(read_env SERVER_PORT)"
-  [ -n "$value" ] || value="$(read_env CONSOLE_PORT)"
+  value="$(read_env_key "$INSTALL_DIR/config/server.env" SERVER_PORT)"
   echo "${value:-3300}"
 }
 
-# 체크아웃 경로 해시로 Podman 프로젝트명을 고유화합니다. 다른
-# 체크아웃의 볼륨·네트워크를 건드리거나 --reset으로 지우는 일을 막습니다.
-project_name() {
-  local hash
-  if command -v sha256sum >/dev/null 2>&1; then
-    hash="$(printf '%s' "$ROOT" | sha256sum | cut -c1-8)"
-  elif command -v shasum >/dev/null 2>&1; then
-    hash="$(printf '%s' "$ROOT" | shasum -a 256 | cut -c1-8)"
-  elif command -v openssl >/dev/null 2>&1; then
-    hash="$(printf '%s' "$ROOT" | openssl dgst -sha256 | sed 's/.*= //' | cut -c1-8)"
+fetch_file() {
+  # $1=URL $2=저장 경로. 실패하면 0이 아닌 값으로 돌아갑니다.
+  local url="$1" dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 \
+      -A "sunset-linux-manager-installer" -o "$dest.tmp" "$url" \
+      && mv "$dest.tmp" "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --tries=3 --timeout=30 \
+      --header="User-Agent: sunset-linux-manager-installer" \
+      -O "$dest.tmp" "$url" && mv "$dest.tmp" "$dest"
   else
-    hash="$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)"
+    die "다운로드에 curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하거나, --from-source 로 소스 빌드 설치를 쓰세요."
   fi
-  echo "sunset-linux-manager-$hash"
 }
 
-# .env 비밀값과 공통 키를 보장합니다(기존 값 보존, 빠진 키만 보완).
-ensure_env() {
-  local seed_demo=0
-  [ "$DEMO" -eq 1 ] && seed_demo=1
-  if [ ! -f "$ENV_FILE" ]; then
-    log "비밀값을 생성해 .env를 만듭니다(이 파일은 git에 올라가지 않습니다)."
-    NEW_ADMIN_PASSWORD="$(random_secret 12)"
-    umask 077
-    cat > "$ENV_FILE" <<EOF
-# SUNSET Linux Manager 로컬 설정 - full-setup이 생성했습니다. 비밀값을 공유·커밋하지 마십시오.
-COMPOSE_PROJECT_NAME=$(project_name)
-CONSOLE_PORT=$(resolve_port)
-SERVER_PORT=$(resolve_port)
-BIND_HOST=127.0.0.1
-AGENT_MODE=mock
-AGENT_TOKEN=$(random_secret 32)
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=$NEW_ADMIN_PASSWORD
-SEED_DEMO=$seed_demo
-DEMO_MODE=$seed_demo
-SESSION_HOURS=12
-EOF
+fetch_stdout() {
+  # $1=URL. 본문을 표준출력으로 냅니다.
+  local url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 \
+      -A "sunset-linux-manager-installer" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --tries=3 --timeout=30 \
+      --header="User-Agent: sunset-linux-manager-installer" -O - "$url"
   else
-    log "기존 .env를 재사용합니다(비밀값과 관리자 계정 유지, 빠진 키만 보완)."
-    [ -n "$(read_env COMPOSE_PROJECT_NAME)" ] || set_env_key COMPOSE_PROJECT_NAME "$(project_name)"
-    if [ -z "$(read_env AGENT_TOKEN)" ]; then
-      set_env_key AGENT_TOKEN "$(random_secret 32)"
-      log ".env에 AGENT_TOKEN을 새로 생성했습니다."
-    fi
-    if [ -z "$(read_env ADMIN_PASSWORD)" ]; then
-      NEW_ADMIN_PASSWORD="$(random_secret 12)"
-      set_env_key ADMIN_PASSWORD "$NEW_ADMIN_PASSWORD"
-      log ".env에 ADMIN_PASSWORD를 무작위로 생성했습니다."
-    fi
-    local pair key
-    for pair in "CONSOLE_PORT=3300" "SERVER_PORT=3300" "BIND_HOST=127.0.0.1" \
-                "ADMIN_USERNAME=admin" "SEED_DEMO=0" "DEMO_MODE=0" \
-                "AGENT_MODE=mock" "SESSION_HOURS=12"; do
-      key="${pair%%=*}"
-      grep -q "^$key=" "$ENV_FILE" || echo "$pair" >> "$ENV_FILE"
+    die "다운로드에 curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+}
+
+normalize_version() {
+  # $1=입력 버전(1.0.0 또는 v1.0.0) -> v1.0.0 형태를 출력합니다.
+  local v="$1"
+  case "$v" in v*) ;; *) v="v$v" ;; esac
+  case "$v" in
+    v[0-9]*.[0-9]*.[0-9]*)
+      case "$v" in
+        *[!0-9A-Za-z.+-]*) die "버전 형식이 올바르지 않습니다: $1 (예: v1.0.0)" ;;
+      esac
+      ;;
+    *) die "버전 형식이 올바르지 않습니다: $1 (예: v1.0.0)" ;;
+  esac
+  echo "$v"
+}
+
+resolve_release_tag() {
+  if [ -n "$VERSION" ]; then
+    normalize_version "$VERSION"
+    return 0
+  fi
+  local body tag
+  body="$(fetch_stdout "$RELEASE_API_URL")" \
+    || die "최신 릴리스 정보를 가져오지 못했습니다($RELEASE_API_URL). 네트워크·프록시를 확인하거나, --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  tag="$(printf '%s' "$body" \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | head -n 1)"
+  [ -n "$tag" ] \
+    || die "최신 릴리스 태그를 찾지 못했습니다. --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  normalize_version "$tag"
+}
+
+sha256_of() {
+  # $1=파일 -> 소문자 hex 체크섬
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else
+    die "체크섬 검증에 sha256sum/shasum/openssl 중 하나가 필요합니다."
+  fi
+}
+
+# 릴리스 바이너리를 $1 디렉터리에 내려받아 검증하고,
+# DOWNLOADED_BINARY에 버전 이름 바이너리 경로를 넣습니다.
+DOWNLOADED_BINARY=""
+download_release_binary() {
+  local dest_dir="$1" arch tag asset base tmp expected actual
+  arch="$(host_arch)"
+  [ -n "$arch" ] || die "지원하지 않는 아키텍처입니다: $(uname -m) (amd64/arm64만 릴리스 바이너리를 제공합니다). --from-source 로 소스 빌드 설치를 쓰세요."
+  tag="$(resolve_release_tag)"
+  asset="sunset-linux-manager-$tag-linux-$arch"
+  base="${RELEASE_BASE_URL%/}/download/$tag"
+  tmp="$(mktemp -d)"
+  log "릴리스 바이너리를 내려받습니다: $asset ($tag)"
+  if ! fetch_file "$base/$asset" "$tmp/$asset"; then
+    rm -rf "$tmp"
+    die "릴리스 바이너리 다운로드에 실패했습니다: $base/$asset 네트워크·프록시를 확인하거나, --version 으로 다른 버전을 지정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  if ! fetch_file "$base/SHA256SUMS" "$tmp/SHA256SUMS"; then
+    rm -rf "$tmp"
+    die "체크섬 파일 다운로드에 실패했습니다: $base/SHA256SUMS 체크섬을 검증할 수 없어 설치를 중단합니다. 네트워크를 확인하거나 --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  expected="$(awk -v n="$asset" '$2 == n || $2 == "*" n {print $1; exit}' "$tmp/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    rm -rf "$tmp"
+    die "SHA256SUMS에 $asset 항목이 없습니다. 설치를 거부합니다."
+  fi
+  actual="$(sha256_of "$tmp/$asset")"
+  if [ "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" != "$(printf '%s' "$actual" | tr 'A-F' 'a-f')" ]; then
+    rm -rf "$tmp"
+    die "체크섬이 일치하지 않아 설치를 거부합니다: $asset (기대 $expected, 실제 $actual). 다시 내려받거나 --from-source 로 소스 빌드 설치를 쓰세요."
+  fi
+  log "체크섬 검증 통과: $asset"
+  mkdir -p "$dest_dir"
+  install -m 0755 "$tmp/$asset" "$dest_dir/$asset"
+  install -m 0644 "$tmp/SHA256SUMS" "$dest_dir/SHA256SUMS"
+  install -m 0755 "$tmp/$asset" "$dest_dir/sunset-linux-manager"
+  rm -rf "$tmp"
+  DOWNLOADED_BINARY="$dest_dir/$asset"
+}
+
+# --- 실행/종료 스크립트 생성 ----------------------------------------------------
+# 설치 폴더 안에 start/stop/restart/status.sh를 만듭니다.
+# 두 프로세스(서버 비특권, 에이전트)를 함께 다루고 PID 파일로
+# 중복 실행을 막습니다. 로그는 설치 폴더/logs/ 에 남습니다.
+generate_control_scripts() {
+  local dir="$1" mode="$2"
+  mkdir -p "$dir/config" "$dir/run" "$dir/logs"
+  printf '%s\n' "$mode" > "$dir/config/install-mode"
+  cat > "$dir/start.sh" <<'EOS_START_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 시작 (설치 폴더 안에서 동작합니다)
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
+PORT="${PORT:-3300}"
+
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  else
+    sudo systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  fi
+  echo "시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
+  exit 0
+fi
+
+# 로컬 모드: 에이전트(mock)+서버를 현재 계정으로 띄웁니다.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "로컬 모드는 root로 실행하지 않습니다. 일반 계정으로 실행하거나 systemd 설치를 쓰세요." >&2
+  exit 1
+fi
+mkdir -p "$DIR/run" "$DIR/logs" "$DIR/data/server/files" "$DIR/data/agent"
+alive() {
+  local pidfile="$DIR/run/$1.pid" pid
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+if alive server && alive agent; then
+  echo "이미 실행 중입니다. 접속: http://127.0.0.1:$PORT (상태: ./status.sh)"
+  exit 0
+fi
+# 남은 pid 파일 정리 후 시작합니다.
+"$DIR/stop.sh" >/dev/null 2>&1 || true
+
+set -a
+# shellcheck disable=SC1091
+. "$DIR/config/agent.env"
+# shellcheck disable=SC1091
+. "$DIR/config/server.env"
+set +a
+export AGENT_TERMINAL_CWD="${AGENT_TERMINAL_CWD:-$HOME}"
+
+nohup "$DIR/sunset-linux-manager" agent >> "$DIR/logs/agent.log" 2>&1 &
+echo $! > "$DIR/run/agent.pid"
+nohup "$DIR/sunset-linux-manager" serve >> "$DIR/logs/server.log" 2>&1 &
+echo $! > "$DIR/run/server.pid"
+
+for _ in $(seq 1 40); do
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && break
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null && break
+  else
+    break
+  fi
+  sleep 1
+done
+if command -v curl >/dev/null 2>&1 && ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+  echo "기동에 실패했습니다. 로그를 확인하세요: $DIR/logs/server.log, $DIR/logs/agent.log" >&2
+  tail -n 20 "$DIR/logs/server.log" "$DIR/logs/agent.log" >&2 || true
+  exit 1
+fi
+echo "시작했습니다. 접속: http://127.0.0.1:$PORT"
+echo "종료: ./stop.sh  상태: ./status.sh  로그: $DIR/logs/"
+EOS_START_SH
+  chmod 0755 "$dir/start.sh"
+  cat > "$dir/stop.sh" <<'EOS_STOP_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 종료
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
+  else
+    sudo systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
+  fi
+  echo "종료했습니다(systemd)."
+  exit 0
+fi
+
+stopped=0
+for name in server agent; do
+  pidfile="$DIR/run/$name.pid"
+  [ -f "$pidfile" ] || continue
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    stopped=1
+    for _ in $(seq 1 10); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
     done
-    # 데모 여부는 실행 옵션으로 맞춥니다. 이미 데모 계정이 생긴 DB에서는
-    # 끄는 것만으로 계정이 사라지지 않으니 운영 전환 시 --reset 하세요.
-    set_env_key SEED_DEMO "$seed_demo"
-    set_env_key DEMO_MODE "$seed_demo"
-    if [ -n "$PORT" ]; then
-      set_env_key SERVER_PORT "$PORT"
-      set_env_key CONSOLE_PORT "$PORT"
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
     fi
   fi
-  chmod 600 "$ENV_FILE" 2>/dev/null || warn ".env 권한을 600으로 바꾸지 못했습니다. 직접 제한하십시오."
+  rm -f "$pidfile"
+done
+rm -f "$DIR/run/agent.sock"
+if [ "$stopped" -eq 1 ]; then
+  echo "종료했습니다."
+else
+  echo "실행 중인 프로세스가 없습니다."
+fi
+EOS_STOP_SH
+  chmod 0755 "$dir/stop.sh"
+  cat > "$dir/restart.sh" <<'EOS_RESTART_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 재시작
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  else
+    sudo systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  fi
+  echo "재시작했습니다(systemd)."
+  exit 0
+fi
+"$DIR/stop.sh"
+exec "$DIR/start.sh"
+EOS_RESTART_SH
+  chmod 0755 "$dir/restart.sh"
+  cat > "$dir/status.sh" <<'EOS_STATUS_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 상태
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
+PORT="${PORT:-3300}"
+echo "설치 폴더: $DIR"
+echo "모드: $MODE"
+if [ -x "$DIR/sunset-linux-manager" ]; then
+  echo "바이너리: $("$DIR/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
+else
+  echo "바이너리: 없음 ($DIR/sunset-linux-manager)"
+fi
+if [ "$MODE" = "systemd" ]; then
+  systemctl --no-pager --full status \
+    sunset-linux-manager-agent.service sunset-linux-manager-server.service || true
+else
+  for name in agent server; do
+    pidfile="$DIR/run/$name.pid"
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$name: 실행 중 (pid $pid)"
+    else
+      echo "$name: 중지됨"
+    fi
+  done
+fi
+if command -v curl >/dev/null 2>&1; then
+  if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    echo "헬스: 정상 (http://127.0.0.1:$PORT)"
+  else
+    echo "헬스: 응답 없음 (http://127.0.0.1:$PORT)"
+  fi
+fi
+echo "로그: $DIR/logs/ (systemd 모드는 journalctl도 함께 보세요)"
+EOS_STATUS_SH
+  chmod 0755 "$dir/status.sh"
+}
+
+
+render_unit() {
+  # @INSTALL_DIR@ 자리표시자를 실제 설치 폴더로 바꿉니다(공백 경로 포함).
+  local esc
+  esc="$(printf '%s' "$INSTALL_DIR" | sed -e 's/\\/\\\\/g' -e 's/[&|]/\\&/g')"
+  sed "s|@INSTALL_DIR@|$esc|g"
+}
+write_unit() {
+  # $1=유닛 이름. 설치 폴더/systemd/ 에 사본을 만듭니다.
+  local unit="$1" dest="$UNIT_DIR/$1"
+  if [ -f "$ROOT/deploy/systemd/$unit" ]; then
+    render_unit < "$ROOT/deploy/systemd/$unit" > "$dest.tmp"
+    install -m 0644 "$dest.tmp" "$dest"
+    rm -f "$dest.tmp"
+    return 0
+  fi
+  case "$unit" in
+    sunset-linux-manager-server.service)
+      render_unit > "$dest" <<'UNIT_SERVER'
+[Unit]
+# 이 파일은 템플릿입니다. 설치 스크립트가 @INSTALL_DIR@를
+# 실제 설치 폴더(스크립트 실행 경로)로 바꿔 등록합니다.
+Description=SUNSET Linux Manager console+API (non-privileged)
+Documentation=https://github.com/devsunset/sunset-linux-manager
+After=network-online.target sunset-linux-manager-agent.service
+Wants=network-online.target sunset-linux-manager-agent.service
+
+[Service]
+Type=simple
+# 콘솔+API는 전용 비특권 계정으로만 돕니다. root로 바꾸지 마세요.
+# 바이너리 자체도 root 실행을 거부합니다.
+User=sunset-manager
+Group=sunset-manager
+# server.env는 0600(root 전용)입니다. systemd가 root로 읽어 주입하므로
+# 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
+EnvironmentFile="@INSTALL_DIR@/config/server.env"
+WorkingDirectory=@INSTALL_DIR@
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve
+Restart=on-failure
+RestartSec=3
+UMask=0027
+LimitNOFILE=8192
+# 하드닝: 상태 디렉터리만 쓰기 허용, 나머지는 읽기 전용입니다.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths="@INSTALL_DIR@/data/server" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
+# 설치 폴더가 홈 아래일 수 있어 ProtectHome은 켜지 않습니다.
+ProtectHome=false
+PrivateTmp=true
+PrivateDevices=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+LockPersonality=true
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target
+UNIT_SERVER
+      ;;
+    sunset-linux-manager-agent.service)
+      render_unit > "$dest" <<'UNIT_AGENT'
+[Unit]
+# 이 파일은 템플릿입니다. 설치 스크립트가 @INSTALL_DIR@를
+# 실제 설치 폴더(스크립트 실행 경로)로 바꿔 등록합니다.
+Description=SUNSET Linux Manager privileged agent (allowlist only)
+Documentation=https://github.com/devsunset/sunset-linux-manager
+After=network.target
+
+[Service]
+Type=simple
+# 에이전트만 root로 돕니다. 콘솔+API는 절대 root로 돌리지 마세요.
+User=root
+Group=sunset-manager
+# agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
+EnvironmentFile="@INSTALL_DIR@/config/agent.env"
+WorkingDirectory=@INSTALL_DIR@
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent
+Restart=on-failure
+RestartSec=3
+UMask=0007
+LimitNOFILE=8192
+# 하드닝: 계정 파일과 홈 디렉터리는 써야 하므로 그 범위만 엽니다.
+# /etc 전체를 여는 이유: useradd/usermod/chpasswd가 임시 파일을 만들고
+# rename으로 교체하므로, 파일 단위 bind mount만으로는 동작하지 않습니다.
+# 대신 에이전트와 무관한 민감 경로는 InaccessiblePaths로 다시 닫습니다.
+# NoNewPrivileges는 켜지 않습니다. 터미널 세션이 본인 계정으로 강등한 뒤
+# sudo 같은 setuid 명령을 쓸 수 있어야 하기 때문입니다.
+ProtectSystem=strict
+ReadWritePaths=/etc /home "@INSTALL_DIR@/data/agent" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
+InaccessiblePaths=/etc/ssh /etc/sudoers /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /etc/systemd/system
+ProtectHome=false
+PrivateTmp=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=false
+LockPersonality=true
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target
+UNIT_AGENT
+      ;;
+    *) die "알 수 없는 유닛입니다: $unit" ;;
+  esac
+  chmod 0644 "$dest"
+}
+
+# --- 바이너리 확보: 다운로드(기본) / 소스 빌드(--from-source) / 재사용 -----------
+obtain_binary() {
+  if [ "$SKIP_BUILD" -eq 1 ]; then
+    [ -x "$INSTALL_DIR/sunset-linux-manager" ] \
+      || die "--skip-build 인데 $INSTALL_DIR/sunset-linux-manager 가 없습니다."
+    log "기존 바이너리를 재사용합니다: $("$INSTALL_DIR/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
+    return 0
+  fi
+  if [ "$FROM_SOURCE" -eq 1 ]; then
+    local src="$REPO"
+    if [ -z "$src" ]; then
+      # 단독 실행: 소스를 내려받아 빌드합니다(빌드 스크립트 사용).
+      command -v git >/dev/null 2>&1 \
+        || die "소스 빌드 설치에는 git이 필요합니다. git을 설치하거나, 옵션 없이 실행해 릴리스 바이너리를 내려받으세요."
+      src="$INSTALL_DIR/.source"
+      if [ -d "$src/.git" ]; then
+        log "소스를 갱신합니다: $src"
+        git -C "$src" pull --ff-only || die "소스 갱신에 실패했습니다: $src"
+      else
+        log "소스를 내려받습니다: $SOURCE_REPO_URL"
+        git clone --depth 1 "$SOURCE_REPO_URL" "$src" \
+          || die "소스 다운로드에 실패했습니다. 네트워크를 확인하거나, 옵션 없이 실행해 릴리스 바이너리를 내려받으세요."
+      fi
+    fi
+    log "빌드 스크립트로 소스를 빌드합니다: $src/scripts/build.sh"
+    bash "$src/scripts/build.sh" \
+      || die "소스 빌드에 실패했습니다. Go와 Node.js가 설치돼 있는지 확인하세요. 빌드 없이 설치하려면 옵션 없이 실행하세요."
+    install -m 0755 "$src/dist/sunset-linux-manager" "$INSTALL_DIR/sunset-linux-manager"
+    if [ -f "$src/dist/SHA256SUMS" ]; then
+      install -m 0644 "$src/dist/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
+    fi
+    log "빌드한 바이너리를 설치 폴더에 뒀습니다: $INSTALL_DIR/sunset-linux-manager"
+    return 0
+  fi
+  log "미리 빌드된 릴리스 바이너리를 설치 폴더에 내려받습니다(체크섬 검증 포함)..."
+  download_release_binary "$INSTALL_DIR"
+  log "다운로드 완료: $DOWNLOADED_BINARY"
+}
+
+# --- 설정 생성 (기존 비밀값·데이터 보존) ------------------------------------------
+# $1=agent 모드 (mock|host)
+ensure_config() {
+  local agent_mode="$1"
+  local config_dir="$INSTALL_DIR/config"
+  local server_env="$config_dir/server.env"
+  local agent_env="$config_dir/agent.env"
+  mkdir -p "$config_dir" "$INSTALL_DIR/data/server/files" \
+    "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
+  touch "$server_env" "$agent_env"
+
+  local token admin_pw seed=0
+  [ "$DEMO" -eq 1 ] && seed=1
+  token="$(read_env_key "$agent_env" AGENT_TOKEN)"
+  [ -n "$token" ] || token="$(read_env_key "$server_env" AGENT_TOKEN)"
+  if [ "${#token}" -lt 16 ]; then
+    token="$(random_secret 32)"
+    log "에이전트 토큰을 새로 생성했습니다."
+  fi
+  admin_pw="$(read_env_key "$server_env" ADMIN_PASSWORD)"
+  if [ -z "$admin_pw" ]; then
+    NEW_ADMIN_PASSWORD="$(random_secret 12)"
+    admin_pw="$NEW_ADMIN_PASSWORD"
+    log "초기 관리자 비밀번호를 무작위로 생성했습니다."
+  fi
+
+  set_env_key "$agent_env" AGENT_MODE "$agent_mode"
+  set_env_key "$agent_env" AGENT_SOCKET "$INSTALL_DIR/run/agent.sock"
+  set_env_key "$agent_env" AGENT_STATE_FILE "$INSTALL_DIR/data/agent/agent-state.json"
+  set_env_key "$agent_env" AGENT_TOKEN "$token"
+
+  ensure_env_key "$server_env" SERVER_HOST 127.0.0.1
+  if [ -n "$PORT" ]; then
+    set_env_key "$server_env" SERVER_PORT "$PORT"
+  else
+    ensure_env_key "$server_env" SERVER_PORT 3300
+  fi
+  set_env_key "$server_env" DATA_DIR "$INSTALL_DIR/data/server"
+  set_env_key "$server_env" FILES_ROOT "$INSTALL_DIR/data/server/files"
+  set_env_key "$server_env" AGENT_SOCKET "$INSTALL_DIR/run/agent.sock"
+  ensure_env_key "$server_env" ADMIN_USERNAME admin
+  set_env_key "$server_env" ADMIN_PASSWORD "$admin_pw"
+  set_env_key "$server_env" SEED_DEMO "$seed"
+  set_env_key "$server_env" DEMO_MODE "$seed"
+  set_env_key "$server_env" AGENT_TOKEN "$token"
+  ensure_env_key "$server_env" SESSION_HOURS 12
+  chmod 600 "$server_env" "$agent_env"
   if [ "$DEMO" -eq 1 ]; then
-    set_env_key BIND_HOST 127.0.0.1
-    chmod 600 "$ENV_FILE" 2>/dev/null || true
+    set_env_key "$server_env" SERVER_HOST 127.0.0.1
     warn "데모 모드입니다. 데모 계정이 생기며 loopback(127.0.0.1)으로만 열립니다."
   fi
-  # 데모 계정이 켜진 채 외부 바인딩이면 중단합니다(알려진 비밀번호 노출 방지).
-  local seed bind
-  seed="$(read_env SEED_DEMO)"
-  bind="$(read_env BIND_HOST)"; bind="${bind:-127.0.0.1}"
-  if [ "$seed" = "1" ] && [ "$bind" != "127.0.0.1" ] && [ "$bind" != "::1" ] && [ "$bind" != "localhost" ]; then
-    die "SEED_DEMO=1(데모 계정) 상태에서는 loopback 바인딩만 허용합니다. .env의 BIND_HOST를 127.0.0.1로 바꾸거나 SEED_DEMO=0으로 끄십시오."
-  fi
-}
-
-wait_health() {
-  local port="$1" i
-  log "헬스 체크를 기다립니다: http://127.0.0.1:$port/api/health"
-  for i in $(seq 1 60); do
-    : "$i"
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1 && return 0
-    elif command -v wget >/dev/null 2>&1; then
-      wget -q -O /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null && return 0
-    else
-      warn "curl/wget이 없어 헬스 체크를 건너뜁니다."
-      return 0
-    fi
-    sleep 3
-  done
-  return 1
 }
 
 print_banner() {
-  # $1=모드 설명
   local port admin_user seed
   port="$(resolve_port)"
-  admin_user="$(read_env ADMIN_USERNAME)"; admin_user="${admin_user:-admin}"
-  seed="$(read_env SEED_DEMO)"
+  admin_user="$(read_env_key "$INSTALL_DIR/config/server.env" ADMIN_USERNAME)"
+  admin_user="${admin_user:-admin}"
+  seed="$(read_env_key "$INSTALL_DIR/config/server.env" SEED_DEMO)"
   echo ""
   echo "============================================================"
   echo " SUNSET Linux Manager 설치 완료 ($1)"
+  echo " 설치 폴더: $INSTALL_DIR"
   echo " 접속:     http://localhost:$port"
   if [ -n "$NEW_ADMIN_PASSWORD" ]; then
     echo " 관리자:   $admin_user / $NEW_ADMIN_PASSWORD"
@@ -241,309 +700,228 @@ print_banner() {
   fi
   if [ "$seed" = "1" ]; then
     echo " 데모 계정: operator / operator1234! , viewer / viewer1234!"
-    echo " 데모 모드입니다. loopback으로만 열리며, 실제 호스트 계정은"
+    echo " 데모 모드입니다. loopback으로만 열리며 실제 호스트 계정은"
     echo " 건드리지 않습니다. 운영 전환 시 --reset 후 데모 없이 설치하세요."
   else
     echo " 데모 계정은 만들지 않았습니다(SEED_DEMO=0)."
   fi
+  echo " 시작/종료: ./start.sh , ./stop.sh (restart.sh/status.sh도 있음)"
+  echo " 로그:     $INSTALL_DIR/logs/"
   echo "============================================================"
 }
 
 confirm_reset() {
   if [ "$ASSUME_YES" -ne 1 ]; then
-    printf "이 체크아웃의 로컬/Podman 데이터와 .env를 모두 지우고 새로 설치합니다. 계속하시겠습니까? [y/N] "
+    printf "설치 폴더(%s)의 설정·데이터·로그를 모두 지우고 새로 설치합니다. 계속하시겠습니까? [y/N] " "$INSTALL_DIR"
     read -r answer
     case "$answer" in y|Y|yes|YES) ;; *) log "취소했습니다."; exit 0 ;; esac
   fi
 }
 
-obtain_binary() {
-  # 바이너리 확보: 기본은 릴리스 다운로드, --from-source면 소스 빌드,
-  # --skip-build면 기존 dist/ 재사용. 결과는 dist/sunset-linux-manager.
-  if [ "$SKIP_BUILD" -eq 1 ]; then
-    [ -x "$ROOT/dist/sunset-linux-manager" ] \
-      || die "--skip-build 인데 dist/sunset-linux-manager 가 없습니다. 먼저 다운로드하거나 scripts/build.sh 로 빌드하세요."
-    log "기존 바이너리를 재사용합니다: $("$ROOT/dist/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
-    return 0
+do_reset() {
+  confirm_reset
+  if [ -x "$INSTALL_DIR/stop.sh" ]; then
+    "$INSTALL_DIR/stop.sh" >/dev/null 2>&1 || true
   fi
-  if [ "$FROM_SOURCE" -eq 1 ]; then
-    log "소스에서 단일 바이너리를 빌드합니다(scripts/build.sh)..."
-    bash "$ROOT/scripts/build.sh" || die "소스 빌드에 실패했습니다. Go와 Node.js가 설치돼 있는지 확인하세요. 빌드 없이 설치하려면 옵션 없이 실행해 릴리스 바이너리를 내려받으세요."
-    return 0
-  fi
-  log "미리 빌드된 릴리스 바이너리를 내려받습니다(체크섬 검증 포함)..."
-  if [ -n "$VERSION" ]; then
-    bash "$ROOT/scripts/install.sh" --download-only --out "$ROOT/dist" --version "$VERSION" \
-      || die "릴리스 다운로드에 실패했습니다. 네트워크를 확인하거나, --from-source 로 소스 빌드 설치를 쓰세요."
-  else
-    bash "$ROOT/scripts/install.sh" --download-only --out "$ROOT/dist" \
-      || die "릴리스 다운로드에 실패했습니다. 네트워크를 확인하거나, --from-source 로 소스 빌드 설치를 쓰세요."
-  fi
+  rm -rf "$INSTALL_DIR/config" "$INSTALL_DIR/data" \
+    "$INSTALL_DIR/logs" "$INSTALL_DIR/run"
+  log "설정·데이터·로그를 지웠습니다(바이너리는 유지)."
 }
 
-# --- 호스트 설치 모드 ------------------------------------------------------------
-run_host() {
-  [ "$(uname -s)" = "Linux" ] || die "호스트 설치는 리눅스 전용입니다. 이 환경에서는 --podman 을 쓰세요."
-  [ -d /run/systemd/system ] || die "systemd가 실행 중이 아닙니다. --local 로 로컬 실행하거나 --podman 을 쓰세요."
-  if [ "$DEMO" -eq 1 ]; then
-    die "데모 계정은 호스트 설치에 만들지 않습니다. 체험은 --demo --local 또는 --demo --podman 으로 하세요."
-  fi
-  if [ "$RESET" -eq 1 ]; then
-    die "호스트 설치 초기화는 scripts/uninstall.sh --purge 후 다시 설치하세요."
+# --- 로컬 실행 (가상 계정 mock, 현재 계정) ---------------------------------------
+run_local() {
+  [ "$(uname -s)" = "Linux" ] \
+    || die "로컬 실행은 리눅스 전용입니다. Windows 체험은 full-setup.bat(Podman)을 쓰세요."
+  if [ "$(id -u)" -eq 0 ]; then
+    die "로컬 실행은 root로 하지 않습니다(서버/가상 에이전트가 root 실행을 거부합니다). 일반 계정으로 실행하거나 --host 로 설치하세요."
   fi
   if [ "$STOP" -eq 1 ]; then
-    log "호스트 서비스를 중지합니다."
+    [ -x "$INSTALL_DIR/stop.sh" ] && "$INSTALL_DIR/stop.sh" || log "실행 중인 프로세스가 없습니다."
+    return 0
+  fi
+  [ "$RESET" -eq 1 ] && do_reset
+  obtain_binary
+  ensure_config mock
+  generate_control_scripts "$INSTALL_DIR" local
+  log "실행/종료 스크립트를 만들었습니다: $INSTALL_DIR/{start,stop,restart,status}.sh"
+  "$INSTALL_DIR/start.sh" || die "기동에 실패했습니다. 로그를 확인하세요: $INSTALL_DIR/logs/"
+  print_banner "로컬 실행, 가상 계정 mock"
+  echo " 실제 호스트 계정 관리는 sudo ./full-setup.sh --host 로 설치하세요."
+}
+
+# --- 호스트 설치 (systemd 등록, 실제 계정 관리) ----------------------------------
+UNIT_DIR=""
+ROOT=""
+run_host() {
+  [ "$(uname -s)" = "Linux" ] || die "호스트 설치는 리눅스 전용입니다."
+  [ -d /run/systemd/system ] \
+    || die "systemd가 실행 중이 아닙니다. --local 로 로컬 실행하세요."
+  [ "$DEMO" -eq 0 ] \
+    || die "데모 계정은 호스트 설치에 만들지 않습니다. 체험은 --demo --local 로 하세요."
+  if [ "$STOP" -eq 1 ]; then
     if [ "$(id -u)" -eq 0 ]; then
       systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
     else
       sudo systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
     fi
-    log "중지했습니다. 다시 시작: ./full-setup.sh --host"
+    log "호스트 서비스를 중지했습니다."
     return 0
   fi
-  if [ "$(id -u)" -eq 0 ]; then
-    if [ "$SKIP_BUILD" -eq 1 ]; then
-      obtain_binary
-      bash "$ROOT/scripts/install.sh" --binary "$ROOT/dist/sunset-linux-manager" ${PORT:+--port "$PORT"}
-    elif [ "$FROM_SOURCE" -eq 1 ]; then
-      # root 빌드 금지: install.sh가 sudo 호출 계정으로 빌드합니다.
-      bash "$ROOT/scripts/install.sh" --from-source ${PORT:+--port "$PORT"}
-    elif [ -n "$VERSION" ]; then
-      bash "$ROOT/scripts/install.sh" --version "$VERSION" ${PORT:+--port "$PORT"}
-    else
-      bash "$ROOT/scripts/install.sh" ${PORT:+--port "$PORT"}
-    fi
-  else
-    # 다운로드/빌드는 일반 계정으로 하고, 설치만 sudo로 합니다.
-    obtain_binary
-    log "호스트에 설치합니다(sudo scripts/install.sh)..."
-    sudo bash "$ROOT/scripts/install.sh" --binary "$ROOT/dist/sunset-linux-manager" ${PORT:+--port "$PORT"}
-  fi
-}
+  [ "$RESET" -eq 1 ] && do_reset
 
-# --- 로컬 실행 모드 (가상 계정 mock, 현재 계정) -----------------------------------
-local_pidfile() { echo "$LOCAL_DIR/run/$1.pid"; }
-
-stop_local() {
-  local name pidfile pid pids=()
-  for name in server agent; do
-    pidfile="$(local_pidfile "$name")"
-    if [ -f "$pidfile" ]; then
-      pid="$(cat "$pidfile" 2>/dev/null || true)"
-      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-        kill "$pid" 2>/dev/null || true
-        pids+=("$pid")
+  # 저장소 체크아웃이면 install.sh에 위임합니다(같은 규칙).
+  if [ -n "$REPO" ] && [ -f "$REPO/scripts/install.sh" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      if [ "$SKIP_BUILD" -eq 1 ]; then
+        obtain_binary
+        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+          --binary "$INSTALL_DIR/sunset-linux-manager" ${PORT:+--port "$PORT"}
+      elif [ "$FROM_SOURCE" -eq 1 ]; then
+        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+          --from-source ${PORT:+--port "$PORT"}
+      elif [ -n "$VERSION" ]; then
+        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+          --version "$VERSION" ${PORT:+--port "$PORT"}
+      else
+        bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+          ${PORT:+--port "$PORT"}
       fi
-      rm -f "$pidfile"
+    else
+      obtain_binary
+      log "호스트에 설치합니다(sudo)..."
+      sudo bash "$REPO/scripts/install.sh" --install-dir "$INSTALL_DIR" \
+        --binary "$INSTALL_DIR/sunset-linux-manager" ${PORT:+--port "$PORT"}
     fi
-  done
-  if [ "${#pids[@]}" -gt 0 ]; then
-    # 종료를 잠시 기다립니다(강제 종료는 하지 않습니다).
-    local i alive p
-    for i in $(seq 1 10); do
-      : "$i"
-      alive=0
-      for p in "${pids[@]}"; do
-        kill -0 "$p" 2>/dev/null && alive=1
-      done
-      [ "$alive" -eq 0 ] && break
-      sleep 1
-    done
-    log "로컬 실행을 중지했습니다."
-  fi
-}
-
-run_local() {
-  [ "$(uname -s)" = "Linux" ] || die "로컬 실행은 리눅스 바이너리 전용입니다. 이 환경에서는 --podman 을 쓰세요."
-  if [ "$(id -u)" -eq 0 ]; then
-    die "로컬 실행은 root로 하지 않습니다(서버/가상 에이전트가 root 실행을 거부합니다). 일반 계정으로 실행하거나 --host 로 설치하세요."
-  fi
-  if [ "$STOP" -eq 1 ]; then
-    stop_local
-    log "중지 완료. 다시 시작: ./full-setup.sh --local"
     return 0
   fi
-  if [ "$RESET" -eq 1 ]; then
-    confirm_reset
-    stop_local
-    rm -rf "$LOCAL_DIR"
-    rm -f "$ENV_FILE"
-    log "로컬 데이터와 .env를 지웠습니다."
+
+  # 단독 실행: 이 스크립트만으로 호스트 설치까지 합니다.
+  if [ "$(id -u)" -ne 0 ]; then
+    obtain_binary
+    log "호스트 설치를 위해 sudo로 다시 실행합니다..."
+    exec sudo SLM_INSTALL_DIR="$INSTALL_DIR" \
+      ${VERSION:+SLM_VERSION="$VERSION"} \
+      bash "$0" --host --skip-build ${PORT:+--port "$PORT"}
   fi
   obtain_binary
-  ensure_env
+  ensure_config host
+  generate_control_scripts "$INSTALL_DIR" systemd
 
-  mkdir -p "$LOCAL_DIR/data/files" "$LOCAL_DIR/run" "$LOCAL_DIR/logs"
-  # Unix 소켓 경로 길이 제한(약 107자)을 넘으면 /tmp 아래로 옮깁니다.
-  local socket="$LOCAL_DIR/run/agent.sock"
-  if [ "${#socket}" -gt 100 ]; then
-    local sock_dir
-    sock_dir="/tmp/slm-$(project_name | sed 's/.*-//')"
-    mkdir -p "$sock_dir"
-    chmod 0700 "$sock_dir"
-    socket="$sock_dir/agent.sock"
+  getent group sunset-manager >/dev/null 2>&1 || groupadd --system sunset-manager
+  if ! id sunset-manager >/dev/null 2>&1; then
+    local nologin="/usr/sbin/nologin"
+    [ -x "$nologin" ] || nologin="/sbin/nologin"
+    [ -x "$nologin" ] || nologin="/bin/false"
+    useradd --system --gid sunset-manager \
+      --home-dir "$INSTALL_DIR/data/server" --shell "$nologin" sunset-manager
+    log "전용 계정 sunset-manager를 생성했습니다(로그인 불가)."
   fi
+  chgrp sunset-manager "$INSTALL_DIR" 2>/dev/null || true
+  chmod g+x,o+x "$INSTALL_DIR" 2>/dev/null || true
+  chown -R sunset-manager:sunset-manager "$INSTALL_DIR/data/server"
+  chown -R root:sunset-manager "$INSTALL_DIR/data/agent" "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
+  chmod 0750 "$INSTALL_DIR/config" "$INSTALL_DIR/data/server" "$INSTALL_DIR/data/agent"
+  chmod 0770 "$INSTALL_DIR/run" "$INSTALL_DIR/logs"
+  chown root:root "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env"
+  chmod 600 "$INSTALL_DIR/config/server.env" "$INSTALL_DIR/config/agent.env"
 
-  stop_local
-  local port token admin_user admin_pw seed
+  UNIT_DIR="$INSTALL_DIR/systemd"
+  mkdir -p "$UNIT_DIR"
+  write_unit sunset-linux-manager-agent.service
+  write_unit sunset-linux-manager-server.service
+  install -m 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
+    /etc/systemd/system/sunset-linux-manager-agent.service
+  install -m 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
+    /etc/systemd/system/sunset-linux-manager-server.service
+  systemctl daemon-reload
+  systemctl enable sunset-linux-manager-agent.service \
+    sunset-linux-manager-server.service >/dev/null
+  systemctl restart sunset-linux-manager-agent.service
+  systemctl restart sunset-linux-manager-server.service
+
+  local port healthy=0
   port="$(resolve_port)"
-  token="$(read_env AGENT_TOKEN)"
-  admin_user="$(read_env ADMIN_USERNAME)"; admin_user="${admin_user:-admin}"
-  admin_pw="$(read_env ADMIN_PASSWORD)"
-  seed="$(read_env SEED_DEMO)"; seed="${seed:-0}"
-
-  log "가상 에이전트(mock)를 시작합니다..."
-  AGENT_MODE=mock AGENT_SOCKET="$socket" AGENT_TOKEN="$token" \
-    AGENT_STATE_FILE="$LOCAL_DIR/data/agent-state.json" \
-    AGENT_TERMINAL_CWD="$HOME" \
-    nohup "$ROOT/dist/sunset-linux-manager" agent \
-      >> "$LOCAL_DIR/logs/agent.log" 2>&1 &
-  echo $! > "$(local_pidfile agent)"
-
-  log "콘솔+API를 시작합니다(loopback 전용)..."
-  SERVER_HOST=127.0.0.1 SERVER_PORT="$port" \
-    DATA_DIR="$LOCAL_DIR/data" FILES_ROOT="$LOCAL_DIR/data/files" \
-    AGENT_SOCKET="$socket" AGENT_TOKEN="$token" \
-    ADMIN_USERNAME="$admin_user" ADMIN_PASSWORD="$admin_pw" \
-    SEED_DEMO="$seed" DEMO_MODE="$seed" \
-    SESSION_HOURS="$(read_env SESSION_HOURS)" \
-    nohup "$ROOT/dist/sunset-linux-manager" serve \
-      >> "$LOCAL_DIR/logs/server.log" 2>&1 &
-  echo $! > "$(local_pidfile server)"
-
-  if ! wait_health "$port"; then
-    warn "기동에 실패했습니다. 최근 로그:"
-    tail -n 40 "$LOCAL_DIR/logs/server.log" "$LOCAL_DIR/logs/agent.log" >&2 || true
-    die "헬스 체크에 실패했습니다. 로그를 확인하세요: $LOCAL_DIR/logs/"
-  fi
-  print_banner "로컬 실행, 가상 계정 mock"
-  echo " 중지:     ./full-setup.sh --stop --local"
-  echo " 로그:     $LOCAL_DIR/logs/{server,agent}.log"
-  echo " 실제 호스트 계정 관리는 ./full-setup.sh --host 로 설치하세요."
+  log "헬스 체크를 기다립니다: http://127.0.0.1:$port/api/health"
+  for _ in $(seq 1 30); do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1 && { healthy=1; break; }
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null && { healthy=1; break; }
+    else
+      warn "curl/wget이 없어 헬스 체크를 건너뜁니다."
+      healthy=1; break
+    fi
+    sleep 2
+  done
+  [ "$healthy" -eq 1 ] \
+    || die "헬스 체크에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요."
+  print_banner "호스트 설치, 실제 계정 관리"
 }
 
-# --- Podman 모드 (보조 경로) -------------------------------------------------------
-ensure_podman() {
-  if ! command -v podman >/dev/null 2>&1; then
-    log "Podman이 없어 자동 설치를 시도합니다."
-    case "$(uname -s)" in
-      Darwin) command -v brew >/dev/null 2>&1 && brew install podman ;;
-      MINGW*|MSYS*|CYGWIN*)
-        command -v winget >/dev/null 2>&1 && winget install --id RedHat.Podman --exact \
-          --accept-source-agreements --accept-package-agreements ;;
-      Linux)
-        if command -v dnf >/dev/null 2>&1; then sudo dnf install -y podman;
-        elif command -v apt-get >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y podman;
-        elif command -v pacman >/dev/null 2>&1; then sudo pacman -Sy --noconfirm podman; fi ;;
-    esac
-  fi
-  command -v podman >/dev/null 2>&1 \
-    || die "Podman을 자동 설치하지 못했습니다. https://podman.io/docs/installation 에서 설치한 뒤 다시 실행하십시오."
-  log "Podman 확인: $(podman --version 2>/dev/null || echo '버전 확인 불가')"
-  case "$(uname -s)" in
-    Darwin|MINGW*|MSYS*|CYGWIN*)
-      if ! podman info >/dev/null 2>&1; then
-        log "Podman 머신을 시작합니다(처음이면 초기화에 몇 분 걸릴 수 있습니다)."
-        podman machine init >/dev/null 2>&1 || true
-        podman machine start || die "Podman 머신을 시작하지 못했습니다. 'podman machine start'를 직접 실행해 오류를 확인하십시오."
-      fi ;;
-  esac
-  podman info >/dev/null 2>&1 || die "Podman에 연결할 수 없습니다. 'podman info' 출력을 확인하십시오."
-}
-
-detect_compose() {
-  COMPOSE=()
-  if podman compose version >/dev/null 2>&1; then COMPOSE=(podman compose); return 0; fi
-  if command -v podman-compose >/dev/null 2>&1; then COMPOSE=(podman-compose); return 0; fi
-  if [ -x "$HOME/.local/bin/podman-compose" ]; then COMPOSE=("$HOME/.local/bin/podman-compose"); return 0; fi
-  return 1
-}
-
-ensure_compose() {
-  if detect_compose; then log "compose 제공자: ${COMPOSE[*]}"; return 0; fi
-  log "compose 제공자가 없어 podman-compose 자동 설치를 시도합니다."
-  local pip=""
-  command -v pip3 >/dev/null 2>&1 && pip="pip3"
-  [ -z "$pip" ] && command -v pip >/dev/null 2>&1 && pip="pip"
-  if [ -n "$pip" ]; then "$pip" install --user podman-compose || "$pip" install podman-compose || true;
-  elif command -v brew >/dev/null 2>&1; then brew install podman-compose || true; fi
-  detect_compose && { log "compose 제공자: ${COMPOSE[*]}"; return 0; }
-  die "compose 제공자를 찾지 못했습니다. 'pip install podman-compose' 또는 Podman 4.7 이상을 설치한 뒤 다시 실행하십시오."
-}
-
-compose() { "${COMPOSE[@]}" -p "$(read_env COMPOSE_PROJECT_NAME)" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
-
-restart_machine() {
-  case "$(uname -s)" in
-    Darwin|MINGW*|MSYS*|CYGWIN*)
-      log "자동 복구: Podman 머신을 재시작합니다."
-      podman machine stop >/dev/null 2>&1 || true
-      podman machine start >/dev/null 2>&1 || warn "머신 재시작에 실패했습니다." ;;
-  esac
-}
-
+# --- Podman 보조 경로 (저장소 체크아웃에서만) --------------------------------------
 run_podman() {
-  if [ "$FROM_SOURCE" -eq 1 ] || [ -n "$VERSION" ]; then
-    warn "Podman 보조 경로는 컨테이너 이미지 빌드 방식이라 --from-source/--version 옵션을 적용하지 않습니다."
+  [ -n "$REPO" ] && [ -f "$REPO/deploy/podman/compose.yaml" ] \
+    || die "Podman 경로는 저장소 체크아웃이 필요합니다. 단독 설치는 옵션 없이 실행하세요(다운로드 설치), Windows 체험은 full-setup.bat을 쓰세요."
+  command -v podman >/dev/null 2>&1 \
+    || die "Podman이 없습니다. https://podman.io/docs/installation 에서 설치한 뒤 다시 실행하세요."
+  local compose=()
+  if podman compose version >/dev/null 2>&1; then
+    compose=(podman compose)
+  elif command -v podman-compose >/dev/null 2>&1; then
+    compose=(podman-compose)
+  else
+    die "compose 제공자가 없습니다. Podman 4.7 이상 또는 podman-compose를 설치하세요."
   fi
-  ensure_podman
-  ensure_compose
+  local env_file="$REPO/.env"
   if [ "$STOP" -eq 1 ]; then
-    [ -f "$ENV_FILE" ] || { log "실행 중인 Podman 스택이 없습니다(.env 없음)."; return 0; }
-    compose down || die "Podman 스택 중지에 실패했습니다."
+    [ -f "$env_file" ] || { log "실행 중인 Podman 스택이 없습니다."; return 0; }
+    "${compose[@]}" -f "$REPO/deploy/podman/compose.yaml" --env-file "$env_file" down
     log "Podman 스택을 중지했습니다(데이터 볼륨은 유지)."
     return 0
   fi
-  if [ "$RESET" -eq 1 ]; then
-    confirm_reset
-    if [ ! -f "$ENV_FILE" ]; then
-      umask 077
-      cat > "$ENV_FILE" <<EOF
-COMPOSE_PROJECT_NAME=$(project_name)
+  if [ ! -f "$env_file" ]; then
+    NEW_ADMIN_PASSWORD="$(random_secret 12)"
+    umask 077
+    cat > "$env_file" <<EOF
+COMPOSE_PROJECT_NAME=sunset-linux-manager
+CONSOLE_PORT=$(resolve_port)
+SERVER_PORT=$(resolve_port)
+BIND_HOST=127.0.0.1
+AGENT_MODE=mock
 AGENT_TOKEN=$(random_secret 32)
-ADMIN_PASSWORD=$(random_secret 12)
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=$NEW_ADMIN_PASSWORD
+SEED_DEMO=$DEMO
+DEMO_MODE=$DEMO
+SESSION_HOURS=12
 EOF
-      chmod 600 "$ENV_FILE" 2>/dev/null || true
-    fi
-    [ -n "$(read_env COMPOSE_PROJECT_NAME)" ] || set_env_key COMPOSE_PROJECT_NAME "$(project_name)"
-    # reset 실패 시 중단합니다. 볼륨이 지워졌는지 모르는 채 .env만
-    # 지우고 새로 설치하는 일을 막습니다.
-    if ! compose down -v; then
-      die "기존 스택 종료·볼륨 삭제에 실패해 중단합니다. .env는 지우지 않았습니다. 위 오류를 해결한 뒤 다시 실행하십시오."
-    fi
-    rm -f "$ENV_FILE"
-    log "기존 Podman 데이터를 지웠습니다."
+    chmod 600 "$env_file"
+  else
+    set_env_key "$env_file" SEED_DEMO "$DEMO"
+    set_env_key "$env_file" DEMO_MODE "$DEMO"
+    [ "$DEMO" -eq 1 ] && set_env_key "$env_file" BIND_HOST 127.0.0.1
   fi
-  ensure_env
-  log "이미지를 빌드하고 기동합니다(처음이면 몇 분 걸릴 수 있습니다)."
-  if ! compose up -d --build || ! wait_health "$(resolve_port)"; then
-    warn "첫 기동에 실패해 자동 복구를 시도합니다."
-    compose down >/dev/null 2>&1 || true
-    restart_machine
-    ensure_compose
-    if ! compose up -d --build || ! wait_health "$(resolve_port)"; then
-      compose logs --tail 80 || true
-      die "기동에 실패했습니다. 위 로그를 확인하십시오."
-    fi
-  fi
-  print_banner "Podman 스택, 가상 계정 mock"
-  echo " 중지:     ./full-setup.sh --stop --podman"
-  echo " 실제 호스트 계정 관리는 리눅스에서 ./full-setup.sh --host 로 설치하세요."
+  log "Podman 스택을 기동합니다(보조 경로, 가상 계정 mock)..."
+  "${compose[@]}" -f "$REPO/deploy/podman/compose.yaml" --env-file "$env_file" up -d --build \
+    || die "Podman 스택 기동에 실패했습니다. podman compose logs 로 확인하세요."
+  echo "접속: http://localhost:$(resolve_port) (관리자 비밀번호는 .env 또는 완료 안내 참고)"
+  [ -n "$NEW_ADMIN_PASSWORD" ] && echo "관리자: admin / $NEW_ADMIN_PASSWORD (지금 한 번만 표시됩니다)"
 }
 
 # --- 모드 결정 ---------------------------------------------------------------------
 if [ -z "$MODE" ]; then
   if [ "$DEMO" -eq 1 ]; then
-    if [ "$(uname -s)" = "Linux" ]; then MODE="local"; else MODE="podman"; fi
+    MODE="local"
   elif [ "$(uname -s)" = "Linux" ] && [ -d /run/systemd/system ]; then
     MODE="host"
   elif [ "$(uname -s)" = "Linux" ]; then
     MODE="local"
   else
-    MODE="podman"
+    die "이 환경에서는 자동 설치를 지원하지 않습니다. 리눅스에서 실행하거나 Windows full-setup.bat(Podman 체험)을 쓰세요."
   fi
   log "실행 모드: $MODE (바꾸려면 --host/--local/--podman)"
 fi
+log "설치 폴더: $INSTALL_DIR"
 
 case "$MODE" in
   host) run_host ;;

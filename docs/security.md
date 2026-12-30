@@ -83,8 +83,9 @@
 - 환경 파일 권한: `agent.env`·`server.env` 모두 0600(root 전용).
   systemd가 root로 읽어 주입하므로 비특권 serve에도 비밀값이 파일로
   노출되지 않습니다. 로컬/Podman `.env`는 600(Windows는 현재 사용자 ACL)
-- 바이너리 설치: `/usr/local/bin/sunset-linux-manager` 0755(root 소유),
-  이전 버전은 `.bak`으로 백업하고 체크섬 파일이 있으면 설치 전에 검증
+- 바이너리 설치: 설치 폴더(스크립트 실행 경로)의
+  `sunset-linux-manager` 0755, 이전 버전은 `.bak`으로 백업하고
+  릴리스 다운로드 시 SHA256 체크섬이 일치할 때만 설치(불일치 거부)
 
 ## 넣지 않은 기능과 이유
 

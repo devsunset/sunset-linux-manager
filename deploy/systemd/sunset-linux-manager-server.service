@@ -1,4 +1,6 @@
 [Unit]
+# 이 파일은 템플릿입니다. 설치 스크립트가 @INSTALL_DIR@를
+# 실제 설치 폴더(스크립트 실행 경로)로 바꿔 등록합니다.
 Description=SUNSET Linux Manager console+API (non-privileged)
 Documentation=https://github.com/devsunset/sunset-linux-manager
 After=network-online.target sunset-linux-manager-agent.service
@@ -12,19 +14,19 @@ User=sunset-manager
 Group=sunset-manager
 # server.env는 0600(root 전용)입니다. systemd가 root로 읽어 주입하므로
 # 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
-EnvironmentFile=/etc/sunset-linux-manager/server.env
-ExecStart=/usr/local/bin/sunset-linux-manager serve
+EnvironmentFile="@INSTALL_DIR@/config/server.env"
+WorkingDirectory=@INSTALL_DIR@
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve
 Restart=on-failure
 RestartSec=3
-StateDirectory=sunset-linux-manager-server
-StateDirectoryMode=0750
 UMask=0027
 LimitNOFILE=8192
 # 하드닝: 상태 디렉터리만 쓰기 허용, 나머지는 읽기 전용입니다.
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/sunset-linux-manager-server
-ProtectHome=true
+ReadWritePaths="@INSTALL_DIR@/data/server" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
+# 설치 폴더가 홈 아래일 수 있어 ProtectHome은 켜지 않습니다.
+ProtectHome=false
 PrivateTmp=true
 PrivateDevices=true
 ProtectHostname=true

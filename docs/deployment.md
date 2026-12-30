@@ -24,103 +24,118 @@
 - 외부 공개는 앞단 TLS 리버스 프록시가 전제입니다. 3300 포트를
   평문 HTTP로 외부에 직접 여는 구성은 지원하지 않습니다.
 
-## 1. 호스트 설치 (기본, 실제 리눅스 계정 관리)
+## 1. 설치 (스크립트 두 개, 역할 구분)
 
-설치 방법은 **두 가지**이며 둘 다 완전히 동작합니다.
+| 스크립트 | 역할 | 필요한 것 |
+|---|---|---|
+| **설치 스크립트** `full-setup.sh` | 파일 하나만 내려받아 실행하면 바이너리를 다운로드해 실행 폴더에 구동 환경을 갖추고 기동 | 없음 (curl/wget만) |
+| **빌드 스크립트** `scripts/build.sh` | 소스에서 바이너리 파일만 생성. 설치·기동은 하지 않음 | Go + Node.js |
 
-### 방법 1. 미리 빌드된 바이너리 다운로드 설치 (기본, 권장)
+설치 위치는 **스크립트를 실행한 폴더**입니다. `/usr` 쪽에 복사하지
+않습니다. 폴더 하나로 관리·이동·삭제가 되게 전부 그 아래 모입니다.
 
-고객 리눅스에 Go/Node가 없어도 됩니다. 아키텍처(amd64/arm64)를
-자동 감지해 GitHub Release 자산
+```
+<설치 폴더>/
+  sunset-linux-manager        바이너리 (0755)
+  SHA256SUMS                  체크섬
+  config/{server,agent}.env   설정·비밀값 (0600)
+  config/install-mode         systemd|local
+  data/server/                DB·파일
+  data/agent/                 에이전트 상태
+  logs/                       로그
+  run/agent.sock, *.pid       소켓·PID 파일
+  systemd/*.service           유닛 사본 (등록본은 /etc/systemd/system)
+  start.sh stop.sh restart.sh status.sh
+```
+
+### 방법 1. 설치 스크립트 하나로 설치 (기본, 권장)
+
+저장소 전체를 클론할 필요가 없습니다.
+
+```bash
+mkdir sunset-linux-manager && cd sunset-linux-manager
+curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/full-setup.sh -o full-setup.sh
+bash full-setup.sh                  # 최신 릴리스 다운로드 설치+기동
+bash full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
+./start.sh    # 시작 (systemd 모드에서는 systemctl 위임)
+./stop.sh     # 종료
+./restart.sh  # 재시작
+./status.sh   # 상태
+```
+
+아키텍처(amd64/arm64)를 자동 감지해 GitHub Release 자산
 (`sunset-linux-manager-<버전>-linux-<arch>`)과 `SHA256SUMS`를
 내려받고, 체크섬이 일치할 때만 설치합니다. 불일치하면 거부합니다.
-
-```bash
-git clone https://github.com/devsunset/sunset-linux-manager.git
-cd sunset-linux-manager
-./full-setup.sh                  # 최신 릴리스 다운로드 설치
-./full-setup.sh --version v1.0.0 # 특정 버전 고정 설치
-```
-
-단계별로 하려면:
-
-```bash
-scripts/install.sh --download-only --out dist
-                                 # 다운로드+체크섬 검증만 (root 불필요)
-sudo scripts/install.sh          # 최신 릴리스 다운로드 설치
-sudo scripts/install.sh --version v1.0.0   # 버전 고정
-sudo scripts/install.sh --binary ./sunset-linux-manager
-                                 # 이미 받은 바이너리 설치
-sudo scripts/install.sh --port 3300     # 포트 지정
-```
+Linux+systemd 환경에서는 호스트 설치(실제 계정 관리)로 등록되고,
+systemd가 없으면 로컬 실행(가상 계정 mock)합니다. 경로에 공백이
+있어도 동작합니다. 재실행해도 기존 바이너리·설정·데이터를 보존합니다.
 
 릴리스 자산은 태그(`v*`) 푸시 시 GitHub Actions 릴리스 워크플로가
-테스트 통과 후 amd64/arm64 바이너리와 SHA256SUMS를 만들어 올립니다.
-네트워크가 막혀 다운로드에 실패하면 스크립트가 그 사실을 명확히
-알리고 소스 빌드 설치를 안내합니다. 미러를 쓰려면
+테스트 통과 후 amd64/arm64 바이너리, 설치 스크립트, SHA256SUMS를
+만들어 올립니다. 네트워크가 막혀 다운로드에 실패하면 스크립트가
+그 사실을 명확히 알리고 소스 빌드 설치를 안내합니다. 미러를 쓰려면
 `SLM_RELEASE_BASE_URL`/`SLM_RELEASE_API_URL` 환경변수로 주소를
 바꿀 수 있습니다.
 
-### 방법 2. 소스에서 빌드해 설치
-
-Go와 Node.js가 필요합니다. 네트워크가 막힌 환경이나 소스를 직접
-검증해 빌드하려는 경우에 쓰세요.
+단계별로 하려면(저장소 체크아웃 기준):
 
 ```bash
-./full-setup.sh --from-source    # 소스 빌드 후 설치
-# 또는 단계별로:
-scripts/build.sh                 # 일반 계정으로 빌드 (root 빌드 금지)
-sudo scripts/install.sh --binary dist/sunset-linux-manager
-sudo scripts/install.sh --from-source   # 빌드+설치를 한 번에
+scripts/install.sh --download-only  # 실행 폴더에 다운로드+체크섬 검증만
+sudo scripts/install.sh             # 최신 릴리스 다운로드 호스트 설치
+sudo scripts/install.sh --version v1.0.0   # 버전 고정
+sudo scripts/install.sh --binary ./sunset-linux-manager  # 받은 바이너리 설치
+sudo scripts/install.sh --port 3300        # 포트 지정
+sudo scripts/install.sh --install-dir /srv/slm  # 설치 폴더 지정
 ```
 
-빌드 산출물은 `dist/sunset-linux-manager-<버전>-linux-<arch>`와
-고정 이름 복사본 `dist/sunset-linux-manager`, 체크섬 `dist/SHA256SUMS`입니다.
-amd64/arm64 동시 빌드는 `scripts/build.sh --arch all`, 버전 지정은
-`--version v1.0.0`입니다. 바이너리만 받아 설치하는 경우에도
-`install.sh`와 바이너리 파일만 있으면 됩니다(유닛 내용이 스크립트에
-내장돼 있고, 체크섬 파일이 옆에 있으면 검증합니다).
+### 방법 2. 소스에서 빌드해 설치
 
-설치 스크립트가 하는 일:
+Go와 Node.js가 필요합니다. 설치 위치 규칙은 같습니다.
 
-- 바이너리를 `/usr/local/bin/sunset-linux-manager`(0755)에 설치
-  (이전 버전은 `.bak`으로 백업, 아키텍처 불일치 시 중단)
+```bash
+bash full-setup.sh --from-source    # 소스 빌드 후 설치+기동
+                                    # (체크아웃이 없으면 소스를 내려받아 빌드)
+# 바이너리만 만들려면 (설치·기동 없음):
+scripts/build.sh                    # dist/ 에 바이너리+SHA256SUMS 생성
+scripts/build.sh --arch all         # amd64/arm64 동시 빌드
+sudo scripts/install.sh --from-source   # 빌드+호스트 설치를 한 번에
+```
+
+호스트 설치 스크립트가 하는 일:
+
+- 바이너리를 설치 폴더에 둠 (이전 버전은 `.bak`으로 백업,
+  아키텍처 불일치 시 중단)
 - 전용 그룹/계정 `sunset-manager` 생성(시스템 계정, 로그인 불가)
-- 디렉터리와 권한 설정:
-  - `/etc/sunset-linux-manager/` (0750) — `agent.env`·`server.env` 모두
-    0600(root 전용). systemd가 root로 읽어 주입하므로 비특권 serve도
-    동작하고 비밀값이 계정에 노출되지 않습니다.
-  - `/var/lib/sunset-linux-manager-server/` (0750, sunset-manager) — DB·파일
-  - `/var/lib/sunset-linux-manager/` (0750, root:sunset-manager) — 에이전트 상태
-  - `/run/sunset-linux-manager/` (0770, root:sunset-manager) — 에이전트 소켓
+- 설치 폴더 아래 디렉터리와 권한 설정 (`config/` 0750,
+  환경 파일 0600, `data/server`는 sunset-manager 소유 등)
 - 에이전트 토큰·초기 관리자 비밀번호 무작위 생성(기존 값 보존),
   `SEED_DEMO=0`·`DEMO_MODE=0`·`AGENT_MODE=host` 고정,
   수동으로 고친 환경 값 보존(빠진 키만 보완)
-- systemd 유닛 2개 설치·활성화·재시작, 헬스 체크와 소켓 확인
+- systemd 유닛 2개를 설치 폴더 경로로 렌더링해
+  `/etc/systemd/system/`에 등록·활성화·재시작, 헬스 체크와 소켓 확인
   - `sunset-linux-manager-server.service`: 비특권 계정 + 하드닝
-    (`ProtectSystem=strict`, 쓰기는 상태 디렉터리만, 주소 패밀리 제한 등)
   - `sunset-linux-manager-agent.service`: root + 하드닝
     (계정 파일·홈만 쓰기 허용, ssh/sudoers/cron/systemd 경로는 차단)
+- `start.sh`·`stop.sh`·`restart.sh`·`status.sh` 생성
+  (systemd 모드에서는 systemctl에 위임)
 
 서버는 기본 `127.0.0.1:3300`으로만 열립니다. 접속 후 완료 안내에
 한 번만 표시된 관리자 비밀번호로 로그인하고 즉시 변경하세요.
 외부 공개 시 nginx 등 앞단에서 TLS를 종료하고 3300 포트는 프록시에서만
 닿게 하세요.
 
-재실행은 멱등합니다. 기존 비밀값과 수동 설정은 보존되고, 새 바이너리와
-설정이 반영되도록 서비스를 재시작한 뒤 헬스 체크까지 확인합니다.
-기존 설치의 토큰 파일(`/etc/sunset-linux-manager/agent-token`)이 있으면
-값을 이어받고 파일은 제거합니다. 옛 Node 배포 디렉터리
-(`/opt/sunset-linux-manager`)는 자동으로 지우지 않으니, 바이너리 설치가
-정상 동작하는 것을 확인한 뒤 수동으로 삭제하세요.
-업그레이드도 같은 절차입니다(최신 릴리스 다운로드 또는 새 바이너리 빌드 후 `install.sh` 재실행).
-문제가 생기면 `/usr/local/bin/sunset-linux-manager.bak`으로 되돌리고
-서비스를 재시작하세요.
+재실행은 멱등합니다. 기존 비밀값·데이터와 수동 설정은 보존되고,
+새 바이너리와 설정이 반영되도록 서비스를 재시작한 뒤 헬스 체크까지
+확인합니다. 업그레이드도 같은 절차입니다(최신 릴리스 다운로드 또는
+새 바이너리 빌드 후 재실행). 문제가 생기면 설치 폴더의
+`sunset-linux-manager.bak`으로 되돌리고 `./restart.sh`를 실행하세요.
+설치 폴더를 옮기면 경로가 바뀌므로, 옮긴 뒤 설치 스크립트를 다시
+실행해 유닛·설정 경로를 갱신하세요.
 
 ### 제거
 
 ```bash
-sudo scripts/uninstall.sh            # 서비스·바이너리만 제거 (데이터·설정 보존)
+sudo scripts/uninstall.sh            # 설치 폴더에서 실행, 서비스·바이너리만 제거
 sudo scripts/uninstall.sh --purge    # 설정·데이터·전용 계정까지 제거 (확인 필요)
 ```
 
@@ -134,14 +149,14 @@ systemd 설치 없이 현재 계정으로 serve+agent(mock)를 띄웁니다.
 실제 호스트 계정은 건드리지 않습니다.
 
 ```bash
-./full-setup.sh --local     # 데모 계정 없음
-./full-setup.sh --demo      # 데모 계정 포함 (loopback 강제)
-./full-setup.sh --stop --local
-./full-setup.sh --reset --local   # 로컬 데이터와 .env 삭제 후 재설치
+bash full-setup.sh --local  # 데모 계정 없음
+bash full-setup.sh --demo   # 데모 계정 포함 (loopback 강제)
+./stop.sh                   # 종료
+bash full-setup.sh --reset --local   # 설정·데이터 삭제 후 재설치
 ```
 
-- 데이터는 `data/local/`, 비밀값은 `.env`(권한 600)에 보관됩니다.
-  기존 `.env` 값은 보존하고 빠진 키만 보완합니다.
+- 데이터·설정·로그는 설치 폴더 아래 `data/`·`config/`(환경 파일
+  권한 600)·`logs/`에 보관됩니다. 기존 설정 값은 보존합니다.
 - 데모 계정 `operator` / `operator1234!`, `viewer` / `viewer1234!`는
   `--demo`로 명시적으로 켠 경우에만 생기고 가상 리눅스 계정으로
   전체 기능을 체험할 수 있습니다. UI 상단에 데모 배지가 표시됩니다.
@@ -187,7 +202,7 @@ Windows에서는 리눅스 호스트 계정을 관리할 수 없으므로,
 
 콘솔만 컨테이너로 돌리고 에이전트는 호스트 systemd 서비스로 두는
 조합도 가능합니다. Quadlet 유닛은 `deploy/quadlet/`에 있습니다.
-소켓 디렉터리 `/run/sunset-linux-manager`를 컨테이너 `/run/slm`에
+소켓 디렉터리 `<설치 폴더>/run`을 컨테이너 `/run/slm`에
 마운트하고, 서버 환경 파일의 `AGENT_TOKEN`을 호스트 토큰과 같게
 맞추세요. 기본 게시 포트는 `127.0.0.1:3300`입니다.
 
@@ -215,8 +230,8 @@ kubectl apply -k deploy/kubernetes/
 
 ## 5. 환경 변수
 
-호스트 설치에서는 `/etc/sunset-linux-manager/server.env`와
-`agent.env`(모두 0600)에, 로컬/Podman 실행에서는 `.env`에 기록됩니다.
+호스트/로컬 설치에서는 설치 폴더의 `config/server.env`와
+`config/agent.env`(모두 0600)에, Podman 실행에서는 `.env`에 기록됩니다.
 값을 바꾼 뒤에는 서비스를 재시작하세요
 (`sudo systemctl restart sunset-linux-manager-server sunset-linux-manager-agent`).
 
@@ -226,9 +241,9 @@ kubectl apply -k deploy/kubernetes/
 |---|---|---|
 | SERVER_HOST | 127.0.0.1 | 바인딩 주소. 외부 공개 시 TLS 프록시 필수, 데모 모드는 loopback만 |
 | SERVER_PORT | 3300 | 접속 포트 |
-| DATA_DIR | ./data (호스트 설치: /var/lib/sunset-linux-manager-server) | DB·상태 디렉터리 |
+| DATA_DIR | <설치 폴더>/data/server | DB·상태 디렉터리 |
 | FILES_ROOT | DATA_DIR/files | 파일 범위 루트 |
-| AGENT_SOCKET | /tmp/slm-agent.sock (호스트 설치: /run/sunset-linux-manager/agent.sock) | 에이전트 Unix 소켓 |
+| AGENT_SOCKET | <설치 폴더>/run/agent.sock | 에이전트 Unix 소켓 |
 | AGENT_TCP_URL | (없음) | 에이전트 TCP 연결(loopback http만 허용) |
 | AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 운영 모드 미주입 시 기동 거부 |
 | ADMIN_USERNAME | admin | 최초 관리자 아이디 |
@@ -252,10 +267,10 @@ kubectl apply -k deploy/kubernetes/
 | 변수 | 기본값 | 설명 |
 |---|---|---|
 | AGENT_MODE | mock (호스트 설치: host) | mock(가상 계정) / host(실제 계정, root 필요) |
-| AGENT_SOCKET | /tmp/slm-agent.sock (호스트 설치: /run/sunset-linux-manager/agent.sock) | Unix 소켓 경로(빈 값이면 소켓 없음) |
+| AGENT_SOCKET | <설치 폴더>/run/agent.sock | Unix 소켓 경로(빈 값이면 소켓 없음) |
 | AGENT_TCP_PORT | (없음) | loopback TCP 포트(소켓 대신/병행) |
 | AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 필수, host 모드는 16자 이상 |
-| AGENT_STATE_FILE | ./data/agent-state.json (호스트 설치: /var/lib/sunset-linux-manager/agent-state.json) | mock 상태 파일 |
+| AGENT_STATE_FILE | <설치 폴더>/data/agent/agent-state.json | mock 상태 파일 |
 | AGENT_TERMINAL_CWD | (없음) | 터미널 시작 디렉터리 |
 | AGENT_MAX_TERMINALS | (기본) | 동시 터미널 세션 상한 |
 | AGENT_ALLOW_ROOT | (없음) | 1이면 mock 에이전트 root 실행 허용(개발용, 경고 출력) |
@@ -273,17 +288,14 @@ kubectl apply -k deploy/kubernetes/
 운영 백업 대상은 서버 데이터(SQLite DB, 파일)와 설정(비밀값 포함)입니다.
 
 ```bash
-# 호스트 설치
-sudo systemctl stop sunset-linux-manager-server
-sudo tar -czf slm-backup.tar.gz \
-  /var/lib/sunset-linux-manager-server \
-  /etc/sunset-linux-manager
-sudo systemctl start sunset-linux-manager-server
+# 호스트 설치 (설치 폴더에서)
+./stop.sh
+tar -czf slm-backup.tar.gz config data
+./start.sh
 ```
 
-`/etc/sunset-linux-manager`에는 토큰과 초기 관리자 비밀번호가 들어
-있으므로 백업 파일은 암호화해 보관하세요. 에이전트 상태
-(`/var/lib/sunset-linux-manager`)는 mock 가상 계정 상태라 host 모드
+`config/`에는 토큰과 초기 관리자 비밀번호가 들어
+있으므로 백업 파일은 암호화해 보관하세요. 에이전트 상태(`data/agent/`)는 mock 가상 계정 상태라 host 모드
 백업 대상이 아닙니다. Podman 스택은 서버 볼륨을 백업하세요.
 
 ```bash

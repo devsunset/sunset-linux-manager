@@ -49,7 +49,14 @@
 
 ## 빌드
 
-`scripts/build.sh`가 전체 과정을 수행합니다.
+스크립트는 두 개로 역할이 나뉩니다. **빌드 스크립트**
+`scripts/build.sh`는 소스에서 바이너리 파일만 만들고 설치·기동은
+하지 않습니다. **설치 스크립트** `full-setup.sh`는 파일 하나만
+내려받아 실행하면 릴리스 바이너리를 다운로드(체크섬 검증)해 실행
+폴더에 구동 환경을 갖추고 기동합니다. 소스 빌드 설치는
+`full-setup.sh --from-source`입니다.
+
+빌드 스크립트 `scripts/build.sh`가 전체 과정을 수행합니다.
 
 1. 콘솔(React)을 npm으로 빌드합니다.
 2. 산출물을 `internal/consoleassets/dist/`로 복사합니다(`go:embed` 대상).
@@ -61,11 +68,13 @@
 
 ## 설치 형태
 
-- **호스트 설치(기본)**: `scripts/install.sh`가 바이너리를
-  `/usr/local/bin/sunset-linux-manager`에 설치하고, 전용 비특권 계정,
-  데이터/소켓 디렉터리, 환경 파일(0600), systemd 유닛 2개를 등록합니다.
-  serve는 비특권+하드닝, agent만 root+하드닝으로 돕니다.
-  제거는 `scripts/uninstall.sh`입니다.
+- **설치(기본)**: 설치 스크립트 `full-setup.sh` 하나만 내려받아
+  실행하면 실행 폴더에 바이너리·`config/`·`data/`·`logs/`·`run/`과
+  `start.sh`·`stop.sh`·`restart.sh`·`status.sh`가 갖춰집니다.
+  `/usr` 쪽에 복사하지 않으며 폴더 하나로 관리·이동·삭제가 됩니다.
+  Linux+systemd에서는 호스트 설치로 systemd 유닛 2개를 등록하고
+  (실행 파일 경로는 설치 폴더), serve는 비특권+하드닝, agent만
+  root+하드닝으로 돕니다. 제거는 `scripts/uninstall.sh`입니다.
 - **로컬 실행(체험)**: `full-setup.sh --local`이 현재 계정으로
   serve+agent(mock)를 띄웁니다. 실제 호스트 계정은 건드리지 않습니다.
 - **컨테이너(보조)**: 같은 바이너리 이미지를 serve/agent 두 역할로

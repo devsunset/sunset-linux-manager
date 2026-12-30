@@ -25,8 +25,10 @@ SLM_INSTALL_ROOT="$WORK_DIR/prefix" \
 
 fail=0
 for unit in sunset-linux-manager-server.service sunset-linux-manager-agent.service; do
-  if ! diff -u "$ROOT/deploy/systemd/$unit" \
-       "$WORK_DIR/prefix/etc/systemd/system/$unit"; then
+  esc="$(printf '%s' "$WORK_DIR/prefix" | sed -e 's/\\/\\\\/g' -e 's/[&|]/\\&/g')"
+  sed "s|@INSTALL_DIR@|$esc|g" "$ROOT/deploy/systemd/$unit" > "$WORK_DIR/expected-$unit"
+  if ! diff -u "$WORK_DIR/expected-$unit" \
+       "$WORK_DIR/prefix/systemd/$unit"; then
     echo "유닛 불일치: $unit (deploy/systemd/ 와 install.sh 내장본이 다릅니다)" >&2
     fail=1
   fi

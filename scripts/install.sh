@@ -8,9 +8,11 @@
 #   sudo scripts/install.sh --binary PATH   지정한 바이너리 설치
 #   sudo scripts/install.sh --port 3300     콘솔 포트 지정 (기본 3300)
 #   sudo scripts/install.sh --skip-systemd  파일만 설치 (서비스 등록 생략)
-#   scripts/install.sh --download-only --out dist
+#   scripts/install.sh --download-only [--out DIR]
 #                                           설치 없이 릴리스 바이너리만 내려받아
-#                                           체크섬 검증 후 dist/ 에 둠 (root 불필요)
+#                                           체크섬 검증 후 DIR(기본: 실행 경로)에 둠
+#   sudo scripts/install.sh --install-dir DIR
+#                                           설치 폴더 지정 (기본: 스크립트 실행 경로)
 #
 # 기본 다운로드 설치는 고객 리눅스에 Go/Node가 없어도 됩니다.
 # 아키텍처(amd64/arm64)를 자동 감지해 GitHub Release 자산을 내려받고,
@@ -19,13 +21,22 @@
 # 환경변수: SLM_VERSION(버전 고정), SLM_RELEASE_BASE_URL(미러 주소),
 #           SLM_RELEASE_API_URL(최신 릴리스 조회 주소)
 #
+# 설치 위치는 스크립트를 실행한 현재 경로입니다(/usr 쪽에 복사하지
+# 않습니다). 폴더 하나로 관리·이동·삭제할 수 있게 전부 그 아래 모입니다.
+#   <설치 폴더>/sunset-linux-manager   바이너리 (0755)
+#   <설치 폴더>/config/{server,agent}.env  설정·비밀값 (0600)
+#   <설치 폴더>/data/{server,agent}/   데이터
+#   <설치 폴더>/run/agent.sock         에이전트 소켓
+#   <설치 폴더>/logs/                  로그
+#   <설치 폴더>/systemd/*.service      유닛 사본 (등록본은 /etc/systemd/system,
+#                                      실행 파일 경로는 설치 폴더를 가리킴)
 # 하는 일:
-#   - 바이너리를 /usr/local/bin/sunset-linux-manager 에 설치 (0755)
+#   - 바이너리를 설치 폴더에 내려받거나 빌드해 둠
 #   - 전용 비특권 계정 sunset-manager 생성 (로그인 불가)
 #   - 데이터/소켓 디렉터리와 권한 설정
-#   - systemd 유닛 2개 설치: serve(비특권+하드닝), agent(root+하드닝)
+#   - systemd 유닛 2개 등록: serve(비특권+하드닝), agent(root+하드닝)
 #   - AGENT_TOKEN/관리자 비밀번호를 CSPRNG로 무작위 생성해
-#     /etc/sunset-linux-manager/{server,agent}.env 에 0600으로 저장
+#     config/{server,agent}.env 에 0600으로 저장
 #     (기본 비밀번호·기본 토큰은 없습니다. 데모 계정도 만들지 않습니다)
 #   - 서비스 재시작 후 헬스 체크까지 확인
 #
@@ -36,27 +47,18 @@
 # 빌드는 root로 하지 않습니다. --build 시 sudo를 호출한 일반 계정으로
 # 빌드합니다. 제거는 scripts/uninstall.sh 를 쓰세요.
 #
-# SLM_INSTALL_ROOT 환경변수를 지정하면 모든 경로 앞에 접두사를 붙여
-# 설치합니다(패키징·테스트용 DESTDIR 방식). 이 경우 계정 생성과
-# systemd 등록은 건너뜁니다.
+# SLM_INSTALL_DIR 환경변수나 --install-dir 로 설치 폴더를 지정할 수
+# 있습니다(기본: 실행 경로). SLM_INSTALL_ROOT를 지정하면 그 폴더를
+# 설치 폴더로 쓰는 테스트 모드가 되어 계정 생성과 systemd 등록을
+# 건너뜁니다(유닛 사본은 설치 폴더/systemd/ 에 만듭니다).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# PREFIX가 비어 있지 않으면 테스트 모드(계정 생성·systemd 등록 생략)이며,
+# 그 값이 곧 설치 폴더입니다.
 PREFIX="${SLM_INSTALL_ROOT:-}"
-
-BIN_DIR="$PREFIX/usr/local/bin"
-ETC_DIR="$PREFIX/etc/sunset-linux-manager"
-SERVER_STATE="$PREFIX/var/lib/sunset-linux-manager-server"
-AGENT_STATE="$PREFIX/var/lib/sunset-linux-manager"
-RUN_DIR="$PREFIX/run/sunset-linux-manager"
-UNIT_DIR="$PREFIX/etc/systemd/system"
-BIN_DEST="$BIN_DIR/sunset-linux-manager"
-
-# 환경 파일과 유닛에 기록되는 정규 경로(접두사 없음)
-CANON_SOCKET="/run/sunset-linux-manager/agent.sock"
-CANON_SERVER_STATE="/var/lib/sunset-linux-manager-server"
-CANON_AGENT_STATE_FILE="/var/lib/sunset-linux-manager/agent-state.json"
+INSTALL_DIR="${SLM_INSTALL_DIR:-}"
 
 BINARY=""
 FORCE_BUILD=0
@@ -66,6 +68,17 @@ VERSION="${SLM_VERSION:-}"
 DOWNLOAD_ONLY=0
 OUT_DIR=""
 DOWNLOAD_TMP=""
+# 설치 폴더 확정 뒤에 채워지는 경로들
+BIN_DEST=""
+ETC_DIR=""
+SERVER_STATE=""
+AGENT_STATE=""
+RUN_DIR=""
+LOG_DIR=""
+UNIT_DIR=""
+CANON_SOCKET=""
+CANON_SERVER_STATE=""
+CANON_AGENT_STATE_FILE=""
 RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-linux-manager/releases}"
 RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
 
@@ -84,6 +97,8 @@ while [ $# -gt 0 ]; do
     --download-only) DOWNLOAD_ONLY=1; shift ;;
     --out) [ $# -ge 2 ] || die "--out 값이 필요합니다."; OUT_DIR="$2"; shift 2 ;;
     --out=*) OUT_DIR="${1#--out=}"; shift ;;
+    --install-dir) [ $# -ge 2 ] || die "--install-dir 값이 필요합니다."; INSTALL_DIR="$2"; shift 2 ;;
+    --install-dir=*) INSTALL_DIR="${1#--install-dir=}"; shift ;;
     --port) [ $# -ge 2 ] || die "--port 값이 필요합니다."; PORT="$2"; shift 2 ;;
     --port=*) PORT="${1#--port=}"; shift ;;
     --skip-systemd) SKIP_SYSTEMD=1; shift ;;
@@ -103,9 +118,30 @@ fi
 
 case "$PREFIX" in
   '') ;;
-  /*) log "접두사 설치 모드: $PREFIX (계정 생성·systemd 등록 생략)" ;;
+  /*) log "테스트 설치 모드: $PREFIX (계정 생성·systemd 등록 생략)" ;;
   *) die "SLM_INSTALL_ROOT는 절대 경로여야 합니다: $PREFIX" ;;
 esac
+
+# --- 설치 폴더 확정: 기본은 스크립트를 실행한 현재 경로 -------------------------
+if [ -z "$INSTALL_DIR" ]; then
+  if [ -n "$PREFIX" ]; then INSTALL_DIR="$PREFIX"; else INSTALL_DIR="$PWD"; fi
+fi
+mkdir -p "$INSTALL_DIR" || die "설치 폴더를 만들 수 없습니다: $INSTALL_DIR"
+INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+BIN_DEST="$INSTALL_DIR/sunset-linux-manager"
+ETC_DIR="$INSTALL_DIR/config"
+SERVER_STATE="$INSTALL_DIR/data/server"
+AGENT_STATE="$INSTALL_DIR/data/agent"
+RUN_DIR="$INSTALL_DIR/run"
+LOG_DIR="$INSTALL_DIR/logs"
+UNIT_DIR="$INSTALL_DIR/systemd"
+CANON_SOCKET="$RUN_DIR/agent.sock"
+CANON_SERVER_STATE="$SERVER_STATE"
+CANON_AGENT_STATE_FILE="$AGENT_STATE/agent-state.json"
+if [ "${#CANON_SOCKET}" -gt 100 ]; then
+  die "설치 경로가 너무 길어 Unix 소켓 경로 제한(약 107자)을 넘습니다: $CANON_SOCKET 더 짧은 경로에서 실행하세요."
+fi
+log "설치 폴더: $INSTALL_DIR"
 
 if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
   [ -z "$BINARY" ] || die "--download-only 와 --binary 는 함께 쓸 수 없습니다."
@@ -262,6 +298,188 @@ download_release_binary() {
   DOWNLOADED_BINARY="$dest_dir/$asset"
 }
 
+# --- 실행/종료 스크립트 생성 ----------------------------------------------------
+# 설치 폴더 안에 start/stop/restart/status.sh를 만듭니다.
+# 두 프로세스(서버 비특권, 에이전트)를 함께 다루고 PID 파일로
+# 중복 실행을 막습니다. 로그는 설치 폴더/logs/ 에 남습니다.
+generate_control_scripts() {
+  local dir="$1" mode="$2"
+  mkdir -p "$dir/config" "$dir/run" "$dir/logs"
+  printf '%s\n' "$mode" > "$dir/config/install-mode"
+  cat > "$dir/start.sh" <<'EOS_START_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 시작 (설치 폴더 안에서 동작합니다)
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
+PORT="${PORT:-3300}"
+
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  else
+    sudo systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  fi
+  echo "시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
+  exit 0
+fi
+
+# 로컬 모드: 에이전트(mock)+서버를 현재 계정으로 띄웁니다.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "로컬 모드는 root로 실행하지 않습니다. 일반 계정으로 실행하거나 systemd 설치를 쓰세요." >&2
+  exit 1
+fi
+mkdir -p "$DIR/run" "$DIR/logs" "$DIR/data/server/files" "$DIR/data/agent"
+alive() {
+  local pidfile="$DIR/run/$1.pid" pid
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+if alive server && alive agent; then
+  echo "이미 실행 중입니다. 접속: http://127.0.0.1:$PORT (상태: ./status.sh)"
+  exit 0
+fi
+# 남은 pid 파일 정리 후 시작합니다.
+"$DIR/stop.sh" >/dev/null 2>&1 || true
+
+set -a
+# shellcheck disable=SC1091
+. "$DIR/config/agent.env"
+# shellcheck disable=SC1091
+. "$DIR/config/server.env"
+set +a
+export AGENT_TERMINAL_CWD="${AGENT_TERMINAL_CWD:-$HOME}"
+
+nohup "$DIR/sunset-linux-manager" agent >> "$DIR/logs/agent.log" 2>&1 &
+echo $! > "$DIR/run/agent.pid"
+nohup "$DIR/sunset-linux-manager" serve >> "$DIR/logs/server.log" 2>&1 &
+echo $! > "$DIR/run/server.pid"
+
+for _ in $(seq 1 40); do
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && break
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null && break
+  else
+    break
+  fi
+  sleep 1
+done
+if command -v curl >/dev/null 2>&1 && ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+  echo "기동에 실패했습니다. 로그를 확인하세요: $DIR/logs/server.log, $DIR/logs/agent.log" >&2
+  tail -n 20 "$DIR/logs/server.log" "$DIR/logs/agent.log" >&2 || true
+  exit 1
+fi
+echo "시작했습니다. 접속: http://127.0.0.1:$PORT"
+echo "종료: ./stop.sh  상태: ./status.sh  로그: $DIR/logs/"
+EOS_START_SH
+  chmod 0755 "$dir/start.sh"
+  cat > "$dir/stop.sh" <<'EOS_STOP_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 종료
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
+  else
+    sudo systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
+  fi
+  echo "종료했습니다(systemd)."
+  exit 0
+fi
+
+stopped=0
+for name in server agent; do
+  pidfile="$DIR/run/$name.pid"
+  [ -f "$pidfile" ] || continue
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    stopped=1
+    for _ in $(seq 1 10); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$pidfile"
+done
+rm -f "$DIR/run/agent.sock"
+if [ "$stopped" -eq 1 ]; then
+  echo "종료했습니다."
+else
+  echo "실행 중인 프로세스가 없습니다."
+fi
+EOS_STOP_SH
+  chmod 0755 "$dir/stop.sh"
+  cat > "$dir/restart.sh" <<'EOS_RESTART_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 재시작
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+if [ "$MODE" = "systemd" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  else
+    sudo systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
+  fi
+  echo "재시작했습니다(systemd)."
+  exit 0
+fi
+"$DIR/stop.sh"
+exec "$DIR/start.sh"
+EOS_RESTART_SH
+  chmod 0755 "$dir/restart.sh"
+  cat > "$dir/status.sh" <<'EOS_STATUS_SH'
+#!/usr/bin/env bash
+# SUNSET Linux Manager 상태
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+PORT="$(sed -n 's/^SERVER_PORT=//p' "$DIR/config/server.env" 2>/dev/null | tail -n 1 | tr -d '"')"
+PORT="${PORT:-3300}"
+echo "설치 폴더: $DIR"
+echo "모드: $MODE"
+if [ -x "$DIR/sunset-linux-manager" ]; then
+  echo "바이너리: $("$DIR/sunset-linux-manager" version 2>/dev/null || echo '버전 확인 불가')"
+else
+  echo "바이너리: 없음 ($DIR/sunset-linux-manager)"
+fi
+if [ "$MODE" = "systemd" ]; then
+  systemctl --no-pager --full status \
+    sunset-linux-manager-agent.service sunset-linux-manager-server.service || true
+else
+  for name in agent server; do
+    pidfile="$DIR/run/$name.pid"
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$name: 실행 중 (pid $pid)"
+    else
+      echo "$name: 중지됨"
+    fi
+  done
+fi
+if command -v curl >/dev/null 2>&1; then
+  if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    echo "헬스: 정상 (http://127.0.0.1:$PORT)"
+  else
+    echo "헬스: 응답 없음 (http://127.0.0.1:$PORT)"
+  fi
+fi
+echo "로그: $DIR/logs/ (systemd 모드는 journalctl도 함께 보세요)"
+EOS_STATUS_SH
+  chmod 0755 "$dir/status.sh"
+}
+
+
 # --- 바이너리 확보 -------------------------------------------------------------
 build_from_source() {
   [ -f "$ROOT/scripts/build.sh" ] || die "빌드 스크립트가 없습니다: $ROOT/scripts/build.sh (바이너리를 --binary 로 지정하세요)"
@@ -286,18 +504,18 @@ build_from_source() {
 }
 
 if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
-  download_release_binary "${OUT_DIR:-$ROOT/dist}"
-  log "다운로드 완료: $DOWNLOADED_BINARY (고정 이름 복사본: ${OUT_DIR:-$ROOT/dist}/sunset-linux-manager)"
+  download_release_binary "${OUT_DIR:-$INSTALL_DIR}"
+  log "다운로드 완료: $DOWNLOADED_BINARY (고정 이름 복사본: ${OUT_DIR:-$INSTALL_DIR}/sunset-linux-manager)"
   echo "$DOWNLOADED_BINARY"
   exit 0
 elif [ "$FORCE_BUILD" -eq 1 ]; then
   build_from_source
   BINARY="$ROOT/dist/sunset-linux-manager"
 elif [ -z "$BINARY" ]; then
-  # 기본 경로: 미리 빌드된 릴리스 바이너리 다운로드 (Go/Node 불필요)
-  DOWNLOAD_TMP="$(mktemp -d)"
-  download_release_binary "$DOWNLOAD_TMP"
-  BINARY="$DOWNLOADED_BINARY"
+  # 기본 경로: 미리 빌드된 릴리스 바이너리를 설치 폴더에 다운로드
+  # (Go/Node 불필요, 체크섬 검증 후에만 사용)
+  download_release_binary "$INSTALL_DIR"
+  BINARY="$INSTALL_DIR/sunset-linux-manager"
 fi
 [ -f "$BINARY" ] || die "바이너리를 찾을 수 없습니다: $BINARY"
 [ -x "$BINARY" ] || chmod 0755 "$BINARY" 2>/dev/null || die "바이너리에 실행 권한이 없습니다: $BINARY"
@@ -346,12 +564,19 @@ mk_dir() {
     chown "$2:$3" "$4"
   fi
 }
-mk_dir 0755 root root "$BIN_DIR"
-mk_dir 0750 root root "$ETC_DIR"
+mk_dir 0750 root sunset-manager "$ETC_DIR"
 mk_dir 0750 sunset-manager sunset-manager "$SERVER_STATE"
+mk_dir 0750 sunset-manager sunset-manager "$SERVER_STATE/files"
 mk_dir 0750 root sunset-manager "$AGENT_STATE"
 mk_dir 0770 root sunset-manager "$RUN_DIR"
+mk_dir 0770 root sunset-manager "$LOG_DIR"
 mk_dir 0755 root root "$UNIT_DIR"
+if [ -z "$PREFIX" ]; then
+  # 비특권 서버 계정이 설치 폴더를 통과할 수 있게 합니다.
+  chgrp sunset-manager "$INSTALL_DIR" 2>/dev/null || true
+  chmod g+x,o+x "$INSTALL_DIR" 2>/dev/null \
+    || warn "설치 폴더 통과 권한을 바꾸지 못했습니다: $INSTALL_DIR"
+fi
 
 # --- 비밀값 (기존 값 보존) -------------------------------------------------------
 AGENT_ENV="$ETC_DIR/agent.env"
@@ -359,9 +584,20 @@ SERVER_ENV="$ETC_DIR/server.env"
 LEGACY_TOKEN_FILE="$ETC_DIR/agent-token"
 
 read_env_key() {
-  # $1=file $2=key -> 마지막 값 (없으면 빈 문자열)
+  # $1=file $2=key -> 마지막 값 (없으면 빈 문자열, 감싼 따옴표 제거)
   [ -f "$1" ] || return 0
-  sed -n "s/^$2=//p" "$1" | tail -n 1
+  sed -n "s/^$2=//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+quote_env_value() {
+  # 공백·특수문자가 있는 값(설치 경로 등)은 큰따옴표로 감쌉니다.
+  # systemd EnvironmentFile과 셸 source 양쪽에서 읽을 수 있습니다.
+  case "$1" in
+    ''|*" "*|*\"*|*'$'*|*'\\'*)
+      printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g')"
+      ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 TOKEN="$(read_env_key "$AGENT_ENV" AGENT_TOKEN)"
@@ -393,7 +629,8 @@ trap 'rm -rf "$WORK_DIR"; if [ -n "$DOWNLOAD_TMP" ]; then rm -rf "$DOWNLOAD_TMP"
 
 set_key() {
   # $1=file $2=key $3=value (기존 값 교체, 없으면 추가)
-  local file="$1" key="$2" value="$3"
+  local file="$1" key="$2" value
+  value="$(quote_env_value "$3")"
   if grep -q "^$key=" "$file" 2>/dev/null; then
     SLM_VALUE="$value" awk -v k="$key" '
       BEGIN { v = ENVIRON["SLM_VALUE"] }
@@ -408,7 +645,7 @@ set_key() {
 }
 ensure_key() {
   # $1=file $2=key $3=value (키가 없을 때만 추가)
-  grep -q "^$2=" "$1" 2>/dev/null || echo "$2=$3" >> "$1"
+  grep -q "^$2=" "$1" 2>/dev/null || echo "$2=$(quote_env_value "$3")" >> "$1"
 }
 
 for pair in "agent:$AGENT_ENV" "server:$SERVER_ENV"; do
@@ -423,7 +660,7 @@ done
 
 set_key "$WORK_DIR/agent.env" AGENT_MODE host
 set_key "$WORK_DIR/agent.env" AGENT_SOCKET "$CANON_SOCKET"
-ensure_key "$WORK_DIR/agent.env" AGENT_STATE_FILE "$CANON_AGENT_STATE_FILE"
+set_key "$WORK_DIR/agent.env" AGENT_STATE_FILE "$CANON_AGENT_STATE_FILE"
 set_key "$WORK_DIR/agent.env" AGENT_TOKEN "$TOKEN"
 
 ensure_key "$WORK_DIR/server.env" SERVER_HOST 127.0.0.1
@@ -432,8 +669,8 @@ if [ -n "$PORT" ]; then
 else
   ensure_key "$WORK_DIR/server.env" SERVER_PORT 3300
 fi
-ensure_key "$WORK_DIR/server.env" DATA_DIR "$CANON_SERVER_STATE"
-ensure_key "$WORK_DIR/server.env" FILES_ROOT "$CANON_SERVER_STATE/files"
+set_key "$WORK_DIR/server.env" DATA_DIR "$CANON_SERVER_STATE"
+set_key "$WORK_DIR/server.env" FILES_ROOT "$CANON_SERVER_STATE/files"
 set_key "$WORK_DIR/server.env" AGENT_SOCKET "$CANON_SOCKET"
 ensure_key "$WORK_DIR/server.env" ADMIN_USERNAME admin
 set_key "$WORK_DIR/server.env" ADMIN_PASSWORD "$ADMIN_PASSWORD_VALUE"
@@ -472,26 +709,40 @@ else
     cp -a "$BIN_DEST" "$BIN_DEST.bak"
     log "이전 바이너리를 백업했습니다: $BIN_DEST.bak"
   fi
-  install -m 0755 "$BINARY" "$BIN_DIR/.sunset-linux-manager.tmp.$$"
-  mv "$BIN_DIR/.sunset-linux-manager.tmp.$$" "$BIN_DEST"
+  install -m 0755 "$BINARY" "$INSTALL_DIR/.sunset-linux-manager.tmp.$$"
+  mv "$INSTALL_DIR/.sunset-linux-manager.tmp.$$" "$BIN_DEST"
   log "바이너리를 설치했습니다: $BIN_DEST"
+fi
+
+if [ -f "$(dirname "$BINARY")/SHA256SUMS" ] && [ "$(dirname "$BINARY")" != "$INSTALL_DIR" ]; then
+  install -m 0644 "$(dirname "$BINARY")/SHA256SUMS" "$INSTALL_DIR/SHA256SUMS"
 fi
 
 # --- systemd 유닛 ------------------------------------------------------------------
 # 저장소 트리가 있으면 deploy/systemd/ 의 유닛 파일을 쓰고, 바이너리와
 # 이 스크립트만 있는 단독 설치에서는 내장된 동일 내용을 씁니다.
 # 두 내용은 CI(scripts/check-unit-sync.sh)가 일치하는지 검사합니다.
+render_unit() {
+  # @INSTALL_DIR@ 자리표시자를 실제 설치 폴더로 바꿉니다(공백 경로 포함).
+  local esc
+  esc="$(printf '%s' "$INSTALL_DIR" | sed -e 's/\\/\\\\/g' -e 's/[&|]/\\&/g')"
+  sed "s|@INSTALL_DIR@|$esc|g"
+}
 write_unit() {
-  # $1=유닛 이름
+  # $1=유닛 이름. 설치 폴더/systemd/ 에 사본을 만듭니다.
   local unit="$1" dest="$UNIT_DIR/$1"
   if [ -f "$ROOT/deploy/systemd/$unit" ]; then
-    install -m 0644 "$ROOT/deploy/systemd/$unit" "$dest"
+    render_unit < "$ROOT/deploy/systemd/$unit" > "$dest.tmp"
+    install -m 0644 "$dest.tmp" "$dest"
+    rm -f "$dest.tmp"
     return 0
   fi
   case "$unit" in
     sunset-linux-manager-server.service)
-      cat > "$dest" <<'UNIT_SERVER'
+      render_unit > "$dest" <<'UNIT_SERVER'
 [Unit]
+# 이 파일은 템플릿입니다. 설치 스크립트가 @INSTALL_DIR@를
+# 실제 설치 폴더(스크립트 실행 경로)로 바꿔 등록합니다.
 Description=SUNSET Linux Manager console+API (non-privileged)
 Documentation=https://github.com/devsunset/sunset-linux-manager
 After=network-online.target sunset-linux-manager-agent.service
@@ -505,19 +756,19 @@ User=sunset-manager
 Group=sunset-manager
 # server.env는 0600(root 전용)입니다. systemd가 root로 읽어 주입하므로
 # 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
-EnvironmentFile=/etc/sunset-linux-manager/server.env
-ExecStart=/usr/local/bin/sunset-linux-manager serve
+EnvironmentFile="@INSTALL_DIR@/config/server.env"
+WorkingDirectory=@INSTALL_DIR@
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve
 Restart=on-failure
 RestartSec=3
-StateDirectory=sunset-linux-manager-server
-StateDirectoryMode=0750
 UMask=0027
 LimitNOFILE=8192
 # 하드닝: 상태 디렉터리만 쓰기 허용, 나머지는 읽기 전용입니다.
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/sunset-linux-manager-server
-ProtectHome=true
+ReadWritePaths="@INSTALL_DIR@/data/server" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
+# 설치 폴더가 홈 아래일 수 있어 ProtectHome은 켜지 않습니다.
+ProtectHome=false
 PrivateTmp=true
 PrivateDevices=true
 ProtectHostname=true
@@ -541,8 +792,10 @@ WantedBy=multi-user.target
 UNIT_SERVER
       ;;
     sunset-linux-manager-agent.service)
-      cat > "$dest" <<'UNIT_AGENT'
+      render_unit > "$dest" <<'UNIT_AGENT'
 [Unit]
+# 이 파일은 템플릿입니다. 설치 스크립트가 @INSTALL_DIR@를
+# 실제 설치 폴더(스크립트 실행 경로)로 바꿔 등록합니다.
 Description=SUNSET Linux Manager privileged agent (allowlist only)
 Documentation=https://github.com/devsunset/sunset-linux-manager
 After=network.target
@@ -553,14 +806,11 @@ Type=simple
 User=root
 Group=sunset-manager
 # agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
-EnvironmentFile=/etc/sunset-linux-manager/agent.env
-ExecStart=/usr/local/bin/sunset-linux-manager agent
+EnvironmentFile="@INSTALL_DIR@/config/agent.env"
+WorkingDirectory=@INSTALL_DIR@
+ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent
 Restart=on-failure
 RestartSec=3
-RuntimeDirectory=sunset-linux-manager
-RuntimeDirectoryMode=0770
-StateDirectory=sunset-linux-manager
-StateDirectoryMode=0750
 UMask=0007
 LimitNOFILE=8192
 # 하드닝: 계정 파일과 홈 디렉터리는 써야 하므로 그 범위만 엽니다.
@@ -570,7 +820,7 @@ LimitNOFILE=8192
 # NoNewPrivileges는 켜지 않습니다. 터미널 세션이 본인 계정으로 강등한 뒤
 # sudo 같은 setuid 명령을 쓸 수 있어야 하기 때문입니다.
 ProtectSystem=strict
-ReadWritePaths=/etc /home /var/lib/sunset-linux-manager /run/sunset-linux-manager
+ReadWritePaths=/etc /home "@INSTALL_DIR@/data/agent" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
 InaccessiblePaths=/etc/ssh /etc/sudoers /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /etc/systemd/system
 ProtectHome=false
 PrivateTmp=true
@@ -597,7 +847,9 @@ UNIT_AGENT
 }
 write_unit sunset-linux-manager-agent.service
 write_unit sunset-linux-manager-server.service
-log "systemd 유닛을 설치했습니다: $UNIT_DIR/sunset-linux-manager-{agent,server}.service"
+log "systemd 유닛 사본을 만들었습니다: $UNIT_DIR/sunset-linux-manager-{agent,server}.service (실행 경로는 설치 폴더)"
+generate_control_scripts "$INSTALL_DIR" systemd
+log "실행/종료 스크립트를 만들었습니다: $INSTALL_DIR/{start,stop,restart,status}.sh"
 
 # --- 서비스 등록·재시작·헬스 체크 ---------------------------------------------------
 PORT_VALUE="$(read_env_key "$SERVER_ENV" SERVER_PORT)"
@@ -607,9 +859,14 @@ ADMIN_USER_VALUE="${ADMIN_USER_VALUE:-admin}"
 
 if [ -n "$PREFIX" ] || [ "$SKIP_SYSTEMD" -eq 1 ]; then
   log "systemd 등록을 건너뜁니다. 수동으로 등록하려면:"
+  echo "  sudo install -m 0644 \"$UNIT_DIR/sunset-linux-manager-agent.service\" \"$UNIT_DIR/sunset-linux-manager-server.service\" /etc/systemd/system/"
   echo "  sudo systemctl daemon-reload"
   echo "  sudo systemctl enable --now sunset-linux-manager-agent.service sunset-linux-manager-server.service"
 else
+  install -m 0644 "$UNIT_DIR/sunset-linux-manager-agent.service" \
+    /etc/systemd/system/sunset-linux-manager-agent.service
+  install -m 0644 "$UNIT_DIR/sunset-linux-manager-server.service" \
+    /etc/systemd/system/sunset-linux-manager-server.service
   systemctl daemon-reload
   systemctl enable sunset-linux-manager-agent.service sunset-linux-manager-server.service >/dev/null
   # 재실행 시에도 새 바이너리·설정이 반영되도록 항상 재시작합니다.
@@ -642,6 +899,7 @@ fi
 echo ""
 echo "============================================================"
 echo " SUNSET Linux Manager 설치 완료 (host 모드, 단일 바이너리)"
+echo " 설치 폴더: $INSTALL_DIR"
 echo " 접속:   http://127.0.0.1:$PORT_VALUE (기본 loopback 전용)"
 if [ -n "$NEW_ADMIN_PASSWORD" ]; then
   echo " 관리자: $ADMIN_USER_VALUE / $NEW_ADMIN_PASSWORD"
@@ -652,6 +910,7 @@ fi
 echo " 데모 계정은 만들지 않았습니다(SEED_DEMO=0)."
 echo " 외부 공개 시 앞단에 TLS 리버스 프록시를 두고, $PORT_VALUE 포트는"
 echo " 프록시에서만 닿게 하세요(docs/deployment.md)."
-echo " 로그:   journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent"
-echo " 제거:   sudo scripts/uninstall.sh"
+echo " 시작/종료: $INSTALL_DIR/start.sh , $INSTALL_DIR/stop.sh (restart/status도 있음)"
+echo " 로그:   $LOG_DIR/ 와 journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent"
+echo " 제거:   서비스 종료 후 설치 폴더를 지우세요 (저장소가 있으면 sudo scripts/uninstall.sh)"
 echo "============================================================"

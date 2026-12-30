@@ -24,7 +24,7 @@
       → 단일 바이너리 약 13MB
 - [x] 배포: scripts/build.sh (콘솔 빌드→embed 복사→CGO_ENABLED=0 정적
       바이너리, amd64/arm64, 버전 ldflags, SHA256SUMS, placeholder 복원)
-- [x] 배포: scripts/install.sh (바이너리 /usr/local/bin 설치, 전용
+- [x] 배포: 설치 스크립트 full-setup.sh 단독 부트스트랩(실행 폴더 설치, 전용
       비특권 계정, 디렉터리·권한, systemd 유닛 2개 하드닝, 무작위
       토큰·관리자 비밀번호 env 0600·한 번만 안내, 멱등 재실행·기존
       비밀값 보존, 헬스 체크) + scripts/uninstall.sh (기본 보존/--purge)
