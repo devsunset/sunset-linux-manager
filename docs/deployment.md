@@ -1,117 +1,172 @@
 # 배포 안내
 
+기본 설치는 **리눅스 호스트에 Go 단일 바이너리를 직접 설치**하는
+방식입니다. Podman/Quadlet/Kubernetes는 Windows/macOS 체험과 평가를
+위한 보조 경로입니다.
+
 ## 모드 구분 (먼저 읽으세요)
 
 | 구분 | 데모 계정 | 바인딩 | 용도 |
 |---|---|---|---|
-| 기본 설치 (`./full-setup.sh`) | 없음 (`SEED_DEMO=0`) | loopback 전용 | 평가·운영 시작점 |
+| 호스트 설치 (`./full-setup.sh` 또는 `sudo scripts/install.sh`) | 없음 (`SEED_DEMO=0` 고정) | loopback 전용 | 실제 리눅스 계정 관리 (기본) |
+| 로컬 실행 (`./full-setup.sh --local`) | 없음 (기본) | loopback 전용 | 가상 계정(mock) 평가 |
 | 데모 (`./full-setup.sh --demo`) | 있음 (명시적 opt-in) | loopback 강제 | 기능 체험 전용 |
-| 호스트 설치 (`install-agent.sh`) | 없음 (`SEED_DEMO=0` 고정) | loopback 전용 | 실제 리눅스 계정 관리 |
-| Kubernetes | 없음 (`SEED_DEMO=0` 명시) | ClusterIP | 클러스터 내 평가 |
+| Podman (`./full-setup.sh --podman`, Windows `full-setup.bat`) | 없음 (기본) | loopback 전용 | Windows/macOS 체험·평가 (보조) |
+| Kubernetes | 없음 (`SEED_DEMO=0` 명시) | ClusterIP | 클러스터 내 평가 (보조) |
 
 공통 원칙:
 
 - **기본 비밀번호·기본 에이전트 토큰은 없습니다.** 설치 스크립트가
   CSPRNG로 무작위 생성하고, 관리자 비밀번호는 완료 안내에서 한 번만
-  표시합니다. 직접 compose를 실행할 때는 `AGENT_TOKEN`/`ADMIN_PASSWORD`를
-  주입하지 않으면 기동이 거부됩니다.
+  표시합니다. 운영 모드에서 비밀값을 주입하지 않으면 기동이 거부됩니다.
 - 데모 계정 비밀번호는 알려진 값입니다. 그래서 데모 모드는
-  loopback 바인딩에서만 허용하고, 설치 스크립트가 이를 강제합니다.
+  loopback 바인딩에서만 허용하고, 서버와 설치 스크립트가 이를 강제합니다.
 - 외부 공개는 앞단 TLS 리버스 프록시가 전제입니다. 3300 포트를
   평문 HTTP로 외부에 직접 여는 구성은 지원하지 않습니다.
 
-## 1. 원클릭 설치 (권장 시작점)
+## 1. 호스트 설치 (기본, 실제 리눅스 계정 관리)
 
 ```bash
 git clone https://github.com/devsunset/sunset-linux-manager.git
 cd sunset-linux-manager
-./full-setup.sh        # Windows: full-setup.bat
+./full-setup.sh
 ```
 
-- Podman 확인·설치 시도, 머신 시작, compose 탐색, `.env` 비밀값 생성,
-  이미지 빌드, 기동, 헬스 체크까지 자동으로 진행하고 실패 시 한 번 자동 복구합니다.
-- 접속: <http://localhost:3300>, 관리자 `admin` / 완료 안내에 한 번만
-  표시되는 무작위 비밀번호 (이후에는 `.env`에서 확인)
-- `.env`는 권한 600(Windows는 현재 사용자 ACL)으로 제한되고 git에 올라가지 않습니다.
-- 프로젝트명은 체크아웃 경로 해시로 고유화됩니다. 다른 체크아웃의
-  볼륨을 건드리거나 지우지 않습니다. 체크아웃을 옮기면 새 프로젝트로
-  인식되어 기존 볼륨이 남습니다(자동 삭제되지 않음).
-- 재실행은 멱등합니다. 기존 `.env` 값은 보존하고 빠진 키만 보완합니다.
-- 초기화: `./full-setup.sh --reset` (확인 기본값은 취소, `--yes`로 생략 가능).
-  볼륨 삭제에 실패하면 중단하고 `.env`를 지우지 않습니다.
-
-### 데모 모드 (명시적 opt-in)
+Linux+systemd 환경에서는 소스 빌드부터 설치까지 자동으로 진행합니다
+(설치 단계에서 sudo를 묻습니다). 단계별로 하려면:
 
 ```bash
-./full-setup.sh --demo   # Windows: full-setup.bat --demo
+scripts/build.sh            # 일반 계정으로 빌드 (root 빌드 금지)
+sudo scripts/install.sh     # 바이너리 설치 + systemd 등록 + 헬스 체크
 ```
 
-데모 계정 `operator` / `operator1234!`, `viewer` / `viewer1234!`가 생기고
-가상 리눅스 계정으로 전체 기능을 체험할 수 있습니다. loopback으로
-고정되며, 실제 호스트 계정과 파일은 건드리지 않습니다. UI 상단에 데모
-배지가 표시됩니다. 운영 전환 시에는 `--reset` 후 데모 없이 다시 설치하세요.
-이미 데모 계정이 생긴 DB에서 `SEED_DEMO`만 끄는 것으로는 계정이
-사라지지 않으니, 계정 관리 화면에서 삭제하거나 초기화하세요.
-
-### 포트·바인딩 변경
-
-`.env`의 `CONSOLE_PORT`(기본 3300)와 `BIND_HOST`(기본 127.0.0.1)를
-바꾸고 `./full-setup.sh`를 다시 실행하면 반영됩니다. `BIND_HOST=0.0.0.0`으로
-외부에 열 때는 반드시 TLS 리버스 프록시를 앞단에 두세요. 데모 모드에서는
-loopback 외 바인딩이 거부됩니다.
-
-### 볼륨 분리 이전 (구버전 사용자)
-
-2차 고도화부터 agent/server 데이터 볼륨이 분리됐습니다
-(`<프로젝트명>-server-data`, `<프로젝트명>-agent-data`). 구버전 공유
-볼륨 `sunset-linux-manager-data`는 자동 이전되지 않습니다. 기존 데이터를
-이어가려면 스택을 내린 뒤 서버 DB·파일을 새 서버 볼륨으로 복사하세요.
+빌드 산출물은 `dist/sunset-linux-manager-<버전>-linux-<arch>`와
+고정 이름 복사본 `dist/sunset-linux-manager`, 체크섬 `dist/SHA256SUMS`입니다.
+amd64/arm64 동시 빌드는 `scripts/build.sh --arch all`, 버전 지정은
+`--version 1.0.0`입니다. 바이너리만 받아 설치하는 경우에도
+`install.sh`와 바이너리 파일만 있으면 됩니다(유닛 내용이 스크립트에
+내장돼 있고, 체크섬 파일이 옆에 있으면 검증합니다).
 
 ```bash
-podman volume export sunset-linux-manager-data -o slm-old-data.tar
-# 새 스택을 한 번 기동해 볼륨을 만든 뒤, 서버 볼륨에 풀어 넣고 재기동합니다.
-podman volume import <프로젝트명>-server-data slm-old-data.tar
-```
-
-에이전트 상태(`agent-state.json`)는 데모 가상 계정 상태이므로 이전하지
-않아도 됩니다. 확실하지 않으면 백업 후 `--reset`으로 새로 시작하세요.
-
-## 2. 실제 리눅스 호스트 관리 (host 모드)
-
-콘솔+API는 비특권으로, 특권 에이전트만 root로 분리해 설치합니다.
-
-```bash
-npm ci && npm run build   # 일반 계정으로 빌드합니다(root 빌드 금지)
-sudo ./deploy/systemd/install-agent.sh
+sudo scripts/install.sh --binary ./sunset-linux-manager
+sudo scripts/install.sh --port 3300     # 포트 지정
 ```
 
 설치 스크립트가 하는 일:
 
-- Node.js 24 이상 검사, 전용 그룹/계정 `sunset-manager` 생성(로그인 불가)
-- 빌드 결과(dist)만 `/opt/sunset-linux-manager`에 배치
-  (빌드가 없으면 sudo 호출 계정으로 빌드하고, root로는 빌드하지 않음)
-- `/etc/sunset-linux-manager/`에 설정 배치:
-  `agent.env` 0600(root 전용), `server.env` 0640(root:sunset-manager),
-  토큰 파일 0600
+- 바이너리를 `/usr/local/bin/sunset-linux-manager`(0755)에 설치
+  (이전 버전은 `.bak`으로 백업, 아키텍처 불일치 시 중단)
+- 전용 그룹/계정 `sunset-manager` 생성(시스템 계정, 로그인 불가)
+- 디렉터리와 권한 설정:
+  - `/etc/sunset-linux-manager/` (0750) — `agent.env`·`server.env` 모두
+    0600(root 전용). systemd가 root로 읽어 주입하므로 비특권 serve도
+    동작하고 비밀값이 계정에 노출되지 않습니다.
+  - `/var/lib/sunset-linux-manager-server/` (0750, sunset-manager) — DB·파일
+  - `/var/lib/sunset-linux-manager/` (0750, root:sunset-manager) — 에이전트 상태
+  - `/run/sunset-linux-manager/` (0770, root:sunset-manager) — 에이전트 소켓
 - 에이전트 토큰·초기 관리자 비밀번호 무작위 생성(기존 값 보존),
-  `SEED_DEMO=0` 고정, 수동으로 고친 환경 값 보존(빠진 키만 보완)
-- systemd 유닛 2개(에이전트 root / 서버 비특권) 설치, 재시작, 헬스 체크
+  `SEED_DEMO=0`·`DEMO_MODE=0`·`AGENT_MODE=host` 고정,
+  수동으로 고친 환경 값 보존(빠진 키만 보완)
+- systemd 유닛 2개 설치·활성화·재시작, 헬스 체크와 소켓 확인
+  - `sunset-linux-manager-server.service`: 비특권 계정 + 하드닝
+    (`ProtectSystem=strict`, 쓰기는 상태 디렉터리만, 주소 패밀리 제한 등)
+  - `sunset-linux-manager-agent.service`: root + 하드닝
+    (계정 파일·홈만 쓰기 허용, ssh/sudoers/cron/systemd 경로는 차단)
 
-서버는 기본 `127.0.0.1:3300`으로만 열립니다. 외부 공개 시 nginx 등
-앞단에서 TLS를 종료하고 3300 포트는 프록시에서만 닿게 하세요.
+서버는 기본 `127.0.0.1:3300`으로만 열립니다. 접속 후 완료 안내에
+한 번만 표시된 관리자 비밀번호로 로그인하고 즉시 변경하세요.
+외부 공개 시 nginx 등 앞단에서 TLS를 종료하고 3300 포트는 프록시에서만
+닿게 하세요.
 
-### Pod 콘솔 + 호스트 에이전트 조합
+재실행은 멱등합니다. 기존 비밀값과 수동 설정은 보존되고, 새 바이너리와
+설정이 반영되도록 서비스를 재시작한 뒤 헬스 체크까지 확인합니다.
+기존 설치의 토큰 파일(`/etc/sunset-linux-manager/agent-token`)이 있으면
+값을 이어받고 파일은 제거합니다. 옛 Node 배포 디렉터리
+(`/opt/sunset-linux-manager`)는 자동으로 지우지 않으니, 바이너리 설치가
+정상 동작하는 것을 확인한 뒤 수동으로 삭제하세요.
+업그레이드도 같은 절차입니다(새 바이너리 빌드 후 `install.sh` 재실행).
+문제가 생기면 `/usr/local/bin/sunset-linux-manager.bak`으로 되돌리고
+서비스를 재시작하세요.
 
-콘솔만 Podman으로 돌리고 에이전트는 호스트 서비스로 두는 조합도 가능합니다.
-Quadlet 유닛은 `deploy/quadlet/`에 있습니다. 소켓 디렉터리
-`/run/sunset-linux-manager`를 컨테이너 `/run/slm`에 마운트하고,
-서버 환경 파일의 `AGENT_TOKEN`을 호스트 토큰과 같게 맞추세요.
-Quadlet 기본 게시 포트는 `127.0.0.1:3300`입니다.
+### 제거
 
-## 3. Kubernetes
+```bash
+sudo scripts/uninstall.sh            # 서비스·바이너리만 제거 (데이터·설정 보존)
+sudo scripts/uninstall.sh --purge    # 설정·데이터·전용 계정까지 제거 (확인 필요)
+```
 
-`deploy/kubernetes/` 매니페스트는 에이전트를 사이드카(데모 모드)로 붙이는
-구성입니다. 실제 노드 계정 관리는 호스트 systemd 에이전트를 쓰세요.
+기본 제거는 되돌릴 수 있게 데이터와 설정(비밀값 포함)을 남깁니다.
+다시 설치하면 기존 비밀값과 데이터로 이어서 동작합니다.
+리눅스 사용자 홈 디렉터리는 어떤 경우에도 건드리지 않습니다.
+
+## 2. 로컬 실행과 데모 (가상 계정 mock)
+
+systemd 설치 없이 현재 계정으로 serve+agent(mock)를 띄웁니다.
+실제 호스트 계정은 건드리지 않습니다.
+
+```bash
+./full-setup.sh --local     # 데모 계정 없음
+./full-setup.sh --demo      # 데모 계정 포함 (loopback 강제)
+./full-setup.sh --stop --local
+./full-setup.sh --reset --local   # 로컬 데이터와 .env 삭제 후 재설치
+```
+
+- 데이터는 `data/local/`, 비밀값은 `.env`(권한 600)에 보관됩니다.
+  기존 `.env` 값은 보존하고 빠진 키만 보완합니다.
+- 데모 계정 `operator` / `operator1234!`, `viewer` / `viewer1234!`는
+  `--demo`로 명시적으로 켠 경우에만 생기고 가상 리눅스 계정으로
+  전체 기능을 체험할 수 있습니다. UI 상단에 데모 배지가 표시됩니다.
+  운영 전환 시에는 `--reset` 후 데모 없이 설치하세요. 이미 데모 계정이
+  생긴 DB에서 `SEED_DEMO`만 끄는 것으로는 계정이 사라지지 않습니다.
+- 로컬 실행은 root로 하지 않습니다(서버와 가상 에이전트가 root 실행을
+  거부합니다). 실제 관리는 호스트 설치를 쓰세요.
+
+## 3. Podman 스택 (보조 경로)
+
+같은 단일 바이너리 이미지를 serve/agent 두 역할로 실행합니다.
+컨테이너 에이전트는 가상 계정(mock) 모드 전용이라 실제 호스트 계정은
+관리할 수 없습니다. 그래서 기본 설치가 아니라 Windows/macOS 체험과
+평가용 보조 경로로 유지합니다.
+
+```bash
+./full-setup.sh --podman            # 비밀값 생성부터 기동·헬스 체크까지 자동
+./full-setup.sh --podman --demo     # 데모 계정 명시적 opt-in
+./full-setup.sh --stop --podman
+podman compose -f deploy/podman/compose.yaml up -d --build
+  # 직접 실행 시 AGENT_TOKEN/ADMIN_PASSWORD를 반드시 주입해야 합니다.
+```
+
+- 이미지 빌드: `deploy/container/Containerfile` (콘솔 빌드 → Go 바이너리
+  빌드 → Alpine 런타임, 비특권 사용자, 헬스체크)
+- agent/server 데이터 볼륨 분리, 공유는 소켓 디렉터리뿐입니다.
+  loopback 기본 바인딩, `cap_drop: ALL`, 읽기 전용 루트 파일시스템,
+  리소스 제한이 적용됩니다.
+- 포트·바인딩은 `.env`의 `CONSOLE_PORT`(기본 3300)와
+  `BIND_HOST`(기본 127.0.0.1)로 바꾸고 다시 실행하면 반영됩니다.
+  데모 모드에서는 loopback 외 바인딩이 거부됩니다.
+- 프로젝트명은 체크아웃 경로 해시로 고유화됩니다. 다른 체크아웃의
+  볼륨을 건드리거나 지우지 않습니다.
+
+### Windows full-setup.bat
+
+Windows에서는 리눅스 호스트 계정을 관리할 수 없으므로,
+`full-setup.bat`은 Podman 스택으로 제품을 체험하는 전용 경로로
+유지합니다. 실제 운영은 리눅스 서버에서 호스트 설치를 따르세요.
+동작(비밀값 무작위 생성, loopback, 데모 opt-in)은 Podman 스택과 같습니다.
+
+### Pod 콘솔 + 호스트 에이전트 조합 (Quadlet)
+
+콘솔만 컨테이너로 돌리고 에이전트는 호스트 systemd 서비스로 두는
+조합도 가능합니다. Quadlet 유닛은 `deploy/quadlet/`에 있습니다.
+소켓 디렉터리 `/run/sunset-linux-manager`를 컨테이너 `/run/slm`에
+마운트하고, 서버 환경 파일의 `AGENT_TOKEN`을 호스트 토큰과 같게
+맞추세요. 기본 게시 포트는 `127.0.0.1:3300`입니다.
+
+## 4. Kubernetes (보조 경로)
+
+`deploy/kubernetes/` 매니페스트는 같은 이미지를 serve/agent 두
+컨테이너로 띄우고 에이전트를 사이드카(데모 모드)로 붙이는 구성입니다.
+실제 노드 계정 관리는 호스트 systemd 에이전트를 쓰세요.
 데모 계정은 만들지 않으며(`SEED_DEMO=0` 명시), server/agent PVC가
 분리되어 있고, `readOnlyRootFilesystem`·seccomp `RuntimeDefault`·
 비특권 실행·리소스 제한이 적용됩니다. Service는 ClusterIP 전용이므로
@@ -120,8 +175,8 @@ Quadlet 기본 게시 포트는 `127.0.0.1:3300`입니다.
 ```bash
 kubectl apply -f deploy/kubernetes/namespace.yaml
 kubectl -n sunset-linux-manager create secret generic slm-secrets \
-  --from-literal=agent-token="$(openssl rand -hex 32)" \
-  --from-literal=admin-password="$(openssl rand -hex 12)"
+  --from-literal=agent-token="<무작위 토큰>" \
+  --from-literal=admin-password="<무작위 비밀번호>"
 kubectl apply -k deploy/kubernetes/
 ```
 
@@ -129,34 +184,85 @@ kubectl apply -k deploy/kubernetes/
 이미지 태그는 운영에서 `latest`를 쓰지 말고 `kustomization.yaml`의
 `images`로 릴리스 버전 또는 다이제스트를 고정하세요.
 
-## 4. 환경 변수
+## 5. 환경 변수
+
+호스트 설치에서는 `/etc/sunset-linux-manager/server.env`와
+`agent.env`(모두 0600)에, 로컬/Podman 실행에서는 `.env`에 기록됩니다.
+값을 바꾼 뒤에는 서비스를 재시작하세요
+(`sudo systemctl restart sunset-linux-manager-server sunset-linux-manager-agent`).
+
+### serve
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| SERVER_HOST | 127.0.0.1 | 바인딩 주소. 외부 공개 시 TLS 프록시 필수, 데모 모드는 loopback만 |
+| SERVER_PORT | 3300 | 접속 포트 |
+| DATA_DIR | ./data (호스트 설치: /var/lib/sunset-linux-manager-server) | DB·상태 디렉터리 |
+| FILES_ROOT | DATA_DIR/files | 파일 범위 루트 |
+| AGENT_SOCKET | /tmp/slm-agent.sock (호스트 설치: /run/sunset-linux-manager/agent.sock) | 에이전트 Unix 소켓 |
+| AGENT_TCP_URL | (없음) | 에이전트 TCP 연결(loopback http만 허용) |
+| AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 운영 모드 미주입 시 기동 거부 |
+| ADMIN_USERNAME | admin | 최초 관리자 아이디 |
+| ADMIN_PASSWORD | (없음, 무작위 생성) | 최초 관리자 비밀번호. 운영 모드 미주입 시 기동 거부 |
+| SEED_DEMO | 0 | 1일 때만 데모 계정 생성(loopback 전용) |
+| DEMO_MODE | SEED_DEMO와 동일 | 데모 모드 표시·정책 |
+| SESSION_HOURS | 12 | 세션 유지 시간 |
+| COOKIE_SECURE | 0 | 세션 쿠키 Secure 강제 |
+| TRUST_PROXY | 0 | 역방향 프록시(X-Forwarded-*) 신뢰 |
+| MAX_UPLOAD_BYTES | 100MiB | 업로드 1건 상한 |
+| UPLOAD_QUOTA_BYTES | 2GiB | 계정 파일 범위 쿼터(0=무제한) |
+| UNZIP_MAX_BYTES | 1GiB | zip 해제 전개 상한 |
+| AUDIT_RETENTION_DAYS | 365 | 감사 로그 보존 일수(0=영구) |
+| SECRET_ENCRYPTION_KEY | (없음) | TOTP 비밀 암호화 키(base64 32바이트). 없으면 DB 파일 권한에 의존 |
+| BCRYPT_ROUNDS | 10 | 비밀번호 해시 비용 |
+| LOG_LEVEL | (기본) | silent면 로그 끔 |
+| ALLOW_ROOT | (없음) | 1이면 serve root 실행 허용(개발용, 경고 출력) |
+
+### agent
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| AGENT_MODE | mock (호스트 설치: host) | mock(가상 계정) / host(실제 계정, root 필요) |
+| AGENT_SOCKET | /tmp/slm-agent.sock (호스트 설치: /run/sunset-linux-manager/agent.sock) | Unix 소켓 경로(빈 값이면 소켓 없음) |
+| AGENT_TCP_PORT | (없음) | loopback TCP 포트(소켓 대신/병행) |
+| AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 필수, host 모드는 16자 이상 |
+| AGENT_STATE_FILE | ./data/agent-state.json (호스트 설치: /var/lib/sunset-linux-manager/agent-state.json) | mock 상태 파일 |
+| AGENT_TERMINAL_CWD | (없음) | 터미널 시작 디렉터리 |
+| AGENT_MAX_TERMINALS | (기본) | 동시 터미널 세션 상한 |
+| AGENT_ALLOW_ROOT | (없음) | 1이면 mock 에이전트 root 실행 허용(개발용, 경고 출력) |
+
+### 로컬/Podman 실행 전용 (.env)
 
 | 변수 | 기본값 | 설명 |
 |---|---|---|
 | COMPOSE_PROJECT_NAME | (경로 해시로 생성) | 체크아웃별 볼륨·네트워크 분리 |
 | BIND_HOST | 127.0.0.1 | 호스트 바인딩 주소. 외부 공개 시 TLS 프록시 필수 |
-| CONSOLE_PORT | 3300 | 호스트 접속 포트 |
-| ADMIN_USERNAME | admin | 최초 관리자 아이디 |
-| ADMIN_PASSWORD | (없음, 무작위 생성) | 최초 관리자 비밀번호. 미주입 시 기동 거부 |
-| SEED_DEMO | 0 | 1일 때만 데모 계정 생성(loopback 전용) |
-| AGENT_MODE | mock | mock(가상 계정) / host(실제 계정, systemd 설치) |
-| AGENT_TOKEN | (없음, 무작위 생성) | 서버-에이전트 공유 토큰. 미주입 시 기동 거부 |
-| SESSION_HOURS | 12 | 세션 유지 시간 |
+| CONSOLE_PORT | 3300 | 호스트 접속 포트(SERVER_PORT와 함께 기록) |
 
-## 5. 백업
+## 6. 백업
 
-서버 데이터(SQLite DB, 파일)는 서버 볼륨에, 에이전트 상태는 에이전트
-볼륨에 분리되어 있습니다. 운영 백업 대상은 서버 볼륨입니다.
+운영 백업 대상은 서버 데이터(SQLite DB, 파일)와 설정(비밀값 포함)입니다.
+
+```bash
+# 호스트 설치
+sudo systemctl stop sunset-linux-manager-server
+sudo tar -czf slm-backup.tar.gz \
+  /var/lib/sunset-linux-manager-server \
+  /etc/sunset-linux-manager
+sudo systemctl start sunset-linux-manager-server
+```
+
+`/etc/sunset-linux-manager`에는 토큰과 초기 관리자 비밀번호가 들어
+있으므로 백업 파일은 암호화해 보관하세요. 에이전트 상태
+(`/var/lib/sunset-linux-manager`)는 mock 가상 계정 상태라 host 모드
+백업 대상이 아닙니다. Podman 스택은 서버 볼륨을 백업하세요.
 
 ```bash
 podman volume export <프로젝트명>-server-data -o slm-server-backup.tar
 ```
 
-호스트 설치에서는 `/var/lib/sunset-linux-manager-server`와
-`/etc/sunset-linux-manager/`(비밀값 포함, 암호화 보관)를 백업하세요.
-
-## 6. 단일 노드 한계와 성능
+## 7. 단일 노드 한계
 
 단일 호스트 전용입니다. 다중 호스트 관제·고가용성·분산 세션은 없습니다.
-성능 실측(개발 VM, 중앙값): 파일 1만 개 폴더 이름순 목록 78ms, 크기순 652ms,
-감사 5만 행 검색 27ms, 대시보드 7.5ms. 업로드/다운로드는 스트리밍입니다.
+데이터는 SQLite(WAL) 단일 파일이며, 업로드/다운로드는 스트리밍이라
+파일 크기와 무관하게 메모리 사용이 일정합니다.

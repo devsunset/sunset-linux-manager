@@ -1,0 +1,13 @@
+# 컨테이너 빌드 컨텍스트에서 제외합니다. 비밀값과 로컬 상태가
+# 이미지에 들어가지 않게 하는 것이 목적입니다.
+.git
+node_modules
+**/node_modules
+dist
+**/dist
+data
+.env
+.env.*
+*.log
+coverage
+.slmtmp

@@ -3,6 +3,11 @@
 기준 주소: 콘솔+API `http://localhost:3300`, API 접두사 `/api`.
 인증: `slm_session` httpOnly 쿠키(불투명 세션). 오류 응답: `{ "error": "메시지", "code": "CODE" }`.
 
+서버와 에이전트는 Go 단일 바이너리 `sunset-linux-manager`의
+서브커맨드입니다. `serve`가 이 문서의 HTTP API와 내장 콘솔을,
+`agent`가 아래 내부 API를 제공합니다. `version`은 버전 출력,
+`hash`는 비밀번호 bcrypt 해시 출력입니다.
+
 ## 인증/계정
 
 - `POST /api/auth/login` `{username,password}` → `{user}` (user: id, username, displayName, role, linuxUsername, permissions[])

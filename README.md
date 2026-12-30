@@ -5,6 +5,8 @@
 리눅스 서버의 파일·계정·그룹·터미널을 웹으로 안전하게 관리하는 콘솔입니다.
 기존 제품의 전면 리뉴얼로,
 기존 저장소는 그대로 두고 새 저장소에서 권한 분리 구조로 다시 만들었습니다.
+서버와 에이전트는 Go 단일 바이너리 하나로 배포되며, 리눅스에서 직접
+실행합니다. 콘솔(React)도 바이너리에 내장되어 별도 웹 서버가 필요 없습니다.
 
 ![대시보드](docs/assets/dashboard.png)
 
@@ -18,14 +20,23 @@
 ## 핵심 설계: 권한 분리
 
 ```
-브라우저 ── 3300 ──▶ 콘솔+API (전용 비특권 계정, Pod)
+브라우저 ── 3300 ──▶ sunset-linux-manager serve (전용 비특권 계정)
                         │  Unix 소켓 + 토큰 + 허용목록
                         ▼
-                     특권 에이전트 (호스트 systemd, root)
+                     sunset-linux-manager agent (호스트 systemd, root)
                         │  인자 배열 실행만 (셸 없음)
                         ▼
               useradd/usermod/chpasswd/groupadd/chown, PTY 세션
 ```
+
+같은 바이너리가 서브커맨드로 역할을 나눕니다.
+
+| 명령 | 역할 |
+|---|---|
+| `sunset-linux-manager serve` | 콘솔+API. 비특권 전용 계정으로만 실행(root 거부) |
+| `sunset-linux-manager agent` | 특권 에이전트. 호스트 root, 허용목록 작업만 수행 |
+| `sunset-linux-manager version` | 버전 출력 |
+| `sunset-linux-manager hash` | 비밀번호 bcrypt 해시 출력(인자 또는 표준입력) |
 
 - 웹/API/콘솔은 비특권 계정으로만 돕니다. root로 시작하면 거부합니다.
 - 계정·그룹·비밀번호·소유권처럼 root가 꼭 필요한 작업만 별도 특권 에이전트가
@@ -39,7 +50,8 @@
   loopback 바인딩으로 열립니다.
 
 자세히: [아키텍처](docs/architecture.md) · [보안 모델](docs/security.md) ·
-[API 계약](docs/api-contract.md) · [배포](docs/deployment.md) · [사용 가이드](docs/guide.md)
+[API 계약](docs/api-contract.md) · [배포](docs/deployment.md) · [사용 가이드](docs/guide.md) ·
+[라이선스 기록](docs/licenses.md)
 
 ## 기능
 
@@ -53,9 +65,6 @@
 - **감사 로그**: 검색·액션 필터·페이지네이션
 - **설정**: 사이트명, 터미널 토글, 세션 시간, 콘솔 계정·역할·Linux 계정 매핑
 - **KO/EN**, 다크/라이트/선셋 스킨, 모바일 반응형
-
-### 2차 고도화
-
 - **서비스 관리**: systemd 서비스 목록·상태, 시작/중지/재시작, 로그 조회
 - **프로세스**: 프로세스 목록·검색, 종료(시그널) — 권한 범위 안에서만
 - **파일 휴지통**: 삭제 복원·영구 삭제, 보관 기간
@@ -64,7 +73,8 @@
 - **파일 고도화**: 다중 선택 일괄 작업, 하위 폴더 재귀 검색, 속성/권한(chmod), SHA-256 체크섬
 - **실시간 지표**: CPU/메모리 추이 그래프, 네트워크, 30초 자동 새로고침
 - **세션 관리**: 본인 로그인 세션 목록, 다른 세션 종료
-- 자세한 사용법은 [사용 가이드](docs/guide.md)를 참고하세요.
+
+자세한 사용법은 [사용 가이드](docs/guide.md)를 참고하세요.
 
 | 파일 매니저 | 내장 터미널 |
 |---|---|
@@ -74,39 +84,49 @@
 | 서비스 | 프로세스 |
 | ![서비스](docs/assets/services.png) | ![프로세스](docs/assets/processes.png) |
 
-## 원클릭 설치
+## 설치 (리눅스 호스트, 권장)
+
+단일 바이너리를 `/usr/local/bin`에 설치하고 systemd 서비스 2개
+(serve 비특권, agent root)로 등록합니다.
 
 ```bash
 git clone https://github.com/devsunset/sunset-linux-manager.git
 cd sunset-linux-manager
-./full-setup.sh        # Windows: full-setup.bat
+./full-setup.sh
 ```
 
-Podman 확인·설치 시도부터 비밀값 생성, 빌드, 기동, 헬스 체크까지 자동 진행하고
-실패 시 한 번 자동 복구합니다.
+Linux+systemd 환경에서는 소스 빌드부터 호스트 설치까지 자동으로
+진행합니다. 접속은 <http://localhost:3300> (loopback 전용 바인딩),
+관리자는 `admin` / 설치 완료 안내에 **한 번만 표시되는 무작위 비밀번호**입니다.
+로그인 후 즉시 변경하세요. 데모 계정은 만들지 않습니다.
 
-- 접속: <http://localhost:3300> (loopback 전용 바인딩)
-- 관리자: `admin` / 설치 완료 안내에 **한 번만 표시되는 무작위 비밀번호**
-  (이후에는 `.env`에서 확인, 로그인 후 즉시 변경하세요)
-- 데모 계정은 만들지 않습니다. 체험용 데모 계정이 필요하면
-  `./full-setup.sh --demo` (Windows: `full-setup.bat --demo`)로 명시적으로
-  켜세요. 데모 모드는 loopback으로만 열리고 실제 호스트 계정은 건드리지 않습니다.
-
-컨테이너 스택의 에이전트는 가상 계정(mock) 모드입니다. 실제 호스트 계정
-관리는 아래 systemd 설치를 따르세요.
-
-## 실제 리눅스 호스트 관리
-
-콘솔+API는 비특권으로, 특권 에이전트만 root로 분리해 설치합니다.
+바이너리를 직접 다루려면:
 
 ```bash
-npm ci && npm run build   # 일반 계정으로 빌드 (root 빌드 금지)
-sudo ./deploy/systemd/install-agent.sh
+scripts/build.sh                 # dist/sunset-linux-manager (+ SHA256SUMS)
+sudo scripts/install.sh          # 설치·재설치(멱등, 기존 비밀값 보존)
+sudo scripts/uninstall.sh        # 제거(데이터·설정 보존), --purge는 전부 제거
 ```
 
-전용 계정·그룹 생성, 무작위 토큰·관리자 비밀번호 생성, systemd 유닛
-설치·활성화, 재시작과 헬스 체크까지 자동입니다. 기존 설정은 보존됩니다.
-Podman Compose / Quadlet / Kubernetes 구성은 [docs/deployment.md](docs/deployment.md) 참고.
+설치 스크립트는 전용 비특권 계정 생성, 데이터/소켓 디렉터리와 권한,
+무작위 토큰·관리자 비밀번호 생성(환경 파일 0600), systemd 유닛 등록,
+헬스 체크까지 수행합니다. amd64/arm64 크로스 빌드는
+`scripts/build.sh --arch all` 입니다.
+
+### 체험·평가 (가상 계정 mock)
+
+실제 호스트 계정을 건드리지 않고 기능을 체험할 수 있습니다.
+
+```bash
+./full-setup.sh --demo           # 데모 계정 포함, loopback 전용
+./full-setup.sh --local          # systemd 없이 현재 계정으로 로컬 실행
+./full-setup.sh --podman         # Podman compose 스택(보조 경로)
+./full-setup.sh --stop           # 로컬/Podman 실행 중지
+```
+
+Windows에서는 `full-setup.bat`이 Podman 스택으로 체험 환경을 띄웁니다.
+실제 호스트 관리는 리눅스에서 위 설치를 따르세요. Podman/Quadlet/Kubernetes
+구성은 보조 경로로 [docs/deployment.md](docs/deployment.md)에 정리했습니다.
 
 외부 공개 시에는 앞단에 TLS 리버스 프록시를 두고 3300 포트는 프록시에서만
 닿게 하세요. 평문 HTTP로 외부에 직접 여는 구성은 지원하지 않습니다.
@@ -123,37 +143,34 @@ Podman Compose / Quadlet / Kubernetes 구성은 [docs/deployment.md](docs/deploy
 
 이 제품은 **단일 리눅스 호스트**를 관리합니다. 다중 호스트 통합 관제,
 클러스터 고가용성, 분산 세션은 제공하지 않습니다. 데이터는 SQLite(WAL)
-단일 볼륨에 있어 백업은 단순하지만, 동시 접속·대규모 파일 작업 성능은
+단일 파일에 있어 백업은 단순하지만, 동시 접속·대규모 파일 작업 성능은
 호스트 사양에 종속됩니다.
-
-성능 실측(개발 VM, 중앙값): 파일 1만 개 폴더 이름순 목록 2,494ms → 78ms,
-크기순 12,826ms → 652ms, 감사 5만 행 검색 104ms → 27ms,
-대시보드 65ms → 7.5ms. 정적 자산은 gzip+immutable 캐시로 재방문 전송을 없앴고,
-업로드/다운로드는 스트리밍이라 파일 크기와 무관하게 메모리 사용이 일정합니다.
 
 ## 개발
 
 ```bash
-npm ci
-npm run build        # shared -> server/agent/console
-npm test             # 단위/통합/보안 테스트
-npm run typecheck && npm run lint
+scripts/build.sh             # 콘솔 빌드 -> embed -> Go 정적 바이너리
+go vet ./... && go test ./...
+npm ci && npm run build -w @sunset-linux/console   # 콘솔만 빌드
 ```
 
-스택: Node.js 24 + TypeScript, Fastify, React + Vite, xterm.js, SQLite(WAL).
-자매 제품 SUNSET CMS/GATEWAY와 같은 계열로 통일했고, 오픈소스는 MIT/Apache-2.0만 사용합니다.
+스택: Go(서버·에이전트 단일 바이너리, 콘솔 go:embed 내장),
+React + Vite + xterm.js(콘솔), SQLite(WAL).
+오픈소스는 MIT/Apache-2.0 계열만 사용합니다([docs/licenses.md](docs/licenses.md)).
 
 ## 검증 상태
 
-- 테스트 88건 통과(권한 매트릭스, 개행 주입·명령 주입·경로 탈출 차단,
-  root 실행 거부, 비밀번호 로그 미노출, WebSocket PTY 왕복·resize,
-  공유 만료·무차별 대입 제한, zip slip, 휴지통 왕복, TOTP 벡터 등), 소스 경고 0건
-- GitHub Actions CI: 빌드·테스트·npm audit·ShellCheck·컨테이너 빌드+
-  스택 스모크(운영 전제 데모 계정 부재 검사, 데모 opt-in 역할별 차단 검사)
-- 실스택 기동 후 전 화면 캡쳐 검수(데스크톱/모바일, 로그인 상태, 터미널 명령 실행 포함)
-- 2차 고도화 완료: 전수 재감사 결함 수정, 성능 개선, 서비스/프로세스/휴지통/zip/2FA 추가
-- 미검증: 실제 Linux 호스트 계정 변경(host 모드), 사용자 PC full-setup 실행, 실기기 표시
+- CI: Go vet·테스트, 콘솔 빌드·타입검사, 바이너리 스모크(빈 상태에서
+  serve+agent mock 기동→헬스→로그인, 데모 계정 부재·역할별 차단·root
+  실행 거부 검사), amd64/arm64 크로스 빌드, ShellCheck, secret-scan,
+  라이선스 검사, 컨테이너 스택 스모크
+- 설치·제거 스크립트는 접두사 모드로 멱등 재실행·비밀값 보존·환경 파일
+  권한(0600)을 검사합니다.
+- 미검증: 실제 Linux 호스트 계정 변경(host 모드), 실제 systemd 호스트
+  설치·서비스 제어, 사용자 PC full-setup 실행, 실기기 표시,
+  Kubernetes 실클러스터 배포와 TLS 종단 구성
 
 ## 라이선스
 
 Apache-2.0. 기존 제품의 코드를 복사하지 않고 재구현했습니다.
+의존성 라이선스 기록은 [docs/licenses.md](docs/licenses.md)를 참고하세요.

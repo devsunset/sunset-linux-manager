@@ -1,7 +1,7 @@
 [Unit]
 Description=SUNSET Linux Manager privileged agent (allowlist only)
-After=network.target
 Documentation=https://github.com/devsunset/sunset-linux-manager
+After=network.target
 
 [Service]
 Type=simple
@@ -10,7 +10,7 @@ User=root
 Group=sunset-manager
 # agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
 EnvironmentFile=/etc/sunset-linux-manager/agent.env
-ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/agent/dist/index.js
+ExecStart=/usr/local/bin/sunset-linux-manager agent
 Restart=on-failure
 RestartSec=3
 RuntimeDirectory=sunset-linux-manager
@@ -18,10 +18,13 @@ RuntimeDirectoryMode=0770
 StateDirectory=sunset-linux-manager
 StateDirectoryMode=0750
 UMask=0007
+LimitNOFILE=8192
 # 하드닝: 계정 파일과 홈 디렉터리는 써야 하므로 그 범위만 엽니다.
 # /etc 전체를 여는 이유: useradd/usermod/chpasswd가 임시 파일을 만들고
 # rename으로 교체하므로, 파일 단위 bind mount만으로는 동작하지 않습니다.
 # 대신 에이전트와 무관한 민감 경로는 InaccessiblePaths로 다시 닫습니다.
+# NoNewPrivileges는 켜지 않습니다. 터미널 세션이 본인 계정으로 강등한 뒤
+# sudo 같은 setuid 명령을 쓸 수 있어야 하기 때문입니다.
 ProtectSystem=strict
 ReadWritePaths=/etc /home /var/lib/sunset-linux-manager /run/sunset-linux-manager
 InaccessiblePaths=/etc/ssh /etc/sudoers /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /etc/systemd/system

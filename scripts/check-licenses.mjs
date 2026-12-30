@@ -1,6 +1,8 @@
-// 의존성 라이선스가 MIT/Apache-2.0 계열인지 검사합니다(상용 판매 안전 기준).
-// package-lock.json의 라이선스 필드를 기준으로 하며, 라이선스를 확인할 수
-// 없는 의존성은 통과가 아니라 실패로 처리합니다.
+// 콘솔 npm 의존성 라이선스가 MIT/Apache-2.0 계열인지 검사합니다
+// (상용 판매 안전 기준). package-lock.json의 라이선스 필드를 기준으로
+// 하며, 라이선스를 확인할 수 없는 의존성은 통과가 아니라 실패로
+// 처리합니다. Go 의존성은 scripts/check-go-licenses.sh가 검사하고,
+// 정책과 기록은 docs/licenses.md를 참고하세요.
 import { readFileSync } from "node:fs";
 const allowed = [/MIT/, /Apache-2\.0/, /ISC/, /BSD/, /0BSD/, /Unlicense/, /CC0/, /BlueOak/, /Python-2\.0/];
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));

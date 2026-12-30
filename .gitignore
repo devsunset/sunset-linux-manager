@@ -1,5 +1,10 @@
 node_modules/
 dist/
+# 콘솔 embed 자산: placeholder index.html만 추적하고, 빌드 시 복사되는
+# 실제 콘솔 산출물은 커밋하지 않습니다(scripts/build.sh가 복원합니다).
+!internal/consoleassets/dist/
+internal/consoleassets/dist/*
+!internal/consoleassets/dist/index.html
 # 비밀값 파일: 어떤 변형도 커밋하지 않습니다(예시 파일만 예외).
 .env
 .env.*
@@ -9,3 +14,5 @@ data/
 coverage/
 .DS_Store
 apps/console/dist/
+# 로컬 실행(full-setup --local) 로그·pid
+.slmtmp/

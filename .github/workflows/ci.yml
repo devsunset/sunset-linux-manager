@@ -11,8 +11,33 @@ concurrency:
   cancel-in-progress: true
 # 액션 고정 정책: SHA 고정이 원칙이나, 이 환경에서 SHA를 검증할 수 없어
 # 메이저 태그를 사용합니다. Dependabot 등으로 SHA 고정 전환 시 이 주석을 지우세요.
+env:
+  GOTOOLCHAIN: local
 jobs:
-  build-test:
+  go:
+    name: Go 빌드·vet·테스트
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./... -count=1
+      - name: go build (콘솔 placeholder 자산)
+        run: CGO_ENABLED=0 go build -trimpath -o /tmp/sunset-linux-manager ./cmd/sunset-linux-manager
+      - name: version/hash 서브커맨드
+        run: |
+          /tmp/sunset-linux-manager version
+          printf 'ci-password' | /tmp/sunset-linux-manager hash | grep -q '^\$2[aby]\$'
+      - name: Go 의존성 라이선스 검사 (누락 시 실패)
+        run: bash scripts/check-go-licenses.sh
+
+  console:
+    name: 콘솔 빌드·검사
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,15 +48,140 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: npm audit (운영 의존성, high 이상 실패)
         run: npm audit --omit=dev --audit-level=high
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - name: secret scan
-        run: bash scripts/secret-scan.sh
-      - name: license check (누락 시 실패)
+      - run: npm run typecheck --workspaces --if-present
+      - run: npm run lint --workspaces --if-present
+      - run: npm test --workspaces --if-present
+      - name: 콘솔 빌드
+        run: |
+          npm run build -w @sunset-linux/shared --if-present
+          npm run build -w @sunset-linux/console
+      - name: npm 의존성 라이선스 검사 (누락 시 실패)
         run: node scripts/check-licenses.mjs
+      - name: secret scan (기본 비밀번호·옛 명칭 부재 포함)
+        run: bash scripts/secret-scan.sh
+
+  binary-smoke:
+    name: 바이너리 스모크 (빈 상태 기동→헬스→로그인)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: 단일 바이너리 빌드 (콘솔 embed)
+        run: bash scripts/build.sh --version ci
+      - name: 작업 트리 오염 검사 (placeholder 복원)
+        run: |
+          if [ -n "$(git status --porcelain -- internal/consoleassets)" ]; then
+            echo "빌드 후 internal/consoleassets가 더럽혀졌습니다:" >&2
+            git status --porcelain -- internal/consoleassets >&2
+            exit 1
+          fi
+      - name: "스모크 (운영 전제: 데모 계정 없음)"
+        run: |
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
+          WORK="$(mktemp -d)"
+          mkdir -p "$WORK/data/files" "$WORK/run"
+          AGENT_MODE=mock AGENT_SOCKET="$WORK/run/agent.sock" \
+            AGENT_STATE_FILE="$WORK/data/agent-state.json" \
+            ./dist/sunset-linux-manager agent > "$WORK/agent.log" 2>&1 &
+          echo $! > "$WORK/agent.pid"
+          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+            FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
+            ADMIN_USERNAME=admin SEED_DEMO=0 DEMO_MODE=0 \
+            ./dist/sunset-linux-manager serve > "$WORK/server.log" 2>&1 &
+          echo $! > "$WORK/server.pid"
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            sleep 2
+          done
+          SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
+      - name: "스모크 (데모 opt-in: 역할별 차단, loopback 강제)"
+        run: |
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
+          WORK="$(mktemp -d)"
+          mkdir -p "$WORK/data/files" "$WORK/run"
+          AGENT_MODE=mock AGENT_SOCKET="$WORK/run/agent.sock" \
+            AGENT_STATE_FILE="$WORK/data/agent-state.json" \
+            ./dist/sunset-linux-manager agent > "$WORK/agent.log" 2>&1 &
+          echo $! > "$WORK/agent.pid"
+          SERVER_HOST=127.0.0.1 SERVER_PORT=3300 DATA_DIR="$WORK/data" \
+            FILES_ROOT="$WORK/data/files" AGENT_SOCKET="$WORK/run/agent.sock" \
+            ADMIN_USERNAME=admin SEED_DEMO=1 DEMO_MODE=1 \
+            ./dist/sunset-linux-manager serve > "$WORK/server.log" 2>&1 &
+          echo $! > "$WORK/server.pid"
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
+            sleep 2
+          done
+          SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+            bash scripts/smoke-test.sh http://127.0.0.1:3300
+          kill "$(cat "$WORK/server.pid")" "$(cat "$WORK/agent.pid")" || true
+      - name: root 실행 거부 검사 (serve/mock agent)
+        run: |
+          export AGENT_TOKEN="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$AGENT_TOKEN"
+          echo "::add-mask::$ADMIN_PASSWORD"
+          if sudo env AGENT_TOKEN="$AGENT_TOKEN" ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+               SEED_DEMO=0 timeout 5 ./dist/sunset-linux-manager serve; then
+            echo "serve가 root로 기동됐습니다(거부해야 합니다)." >&2; exit 1
+          fi
+          if sudo env AGENT_MODE=mock AGENT_TOKEN="$AGENT_TOKEN" \
+               AGENT_SOCKET=/tmp/slm-ci-agent.sock \
+               timeout 5 ./dist/sunset-linux-manager agent; then
+            echo "mock agent가 root로 기동됐습니다(거부해야 합니다)." >&2; exit 1
+          fi
+          echo "root 실행 거부 확인"
+
+  cross-build:
+    name: 크로스 빌드 (amd64/arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: amd64+arm64 빌드와 체크섬
+        run: |
+          bash scripts/build.sh --arch all --version ci
+          ls -l dist/
+          (cd dist && sha256sum -c SHA256SUMS)
+          file dist/sunset-linux-manager-ci-linux-amd64 | grep -q 'x86-64'
+          file dist/sunset-linux-manager-ci-linux-arm64 | grep -q 'ARM aarch64'
+          ./dist/sunset-linux-manager-ci-linux-amd64 version | grep -q 'ci'
+      - name: 바이너리 아티팩트 보관
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunset-linux-manager-ci
+          path: |
+            dist/sunset-linux-manager-ci-linux-amd64
+            dist/sunset-linux-manager-ci-linux-arm64
+            dist/SHA256SUMS
+          retention-days: 14
+
   shellcheck:
+    name: ShellCheck·유닛 동기화
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,16 +192,45 @@ jobs:
           shellcheck --severity=warning \
             full-setup.sh \
             deploy/systemd/install-agent.sh \
+            scripts/build.sh \
+            scripts/install.sh \
+            scripts/uninstall.sh \
+            scripts/check-unit-sync.sh \
+            scripts/check-go-licenses.sh \
             scripts/secret-scan.sh \
             scripts/smoke-test.sh
+      - name: systemd 유닛 동기화 (deploy/systemd == install.sh 내장본)
+        run: bash scripts/check-unit-sync.sh
+      - name: 설치·제거 접두사 스모크 (멱등·비밀값 보존·권한)
+        run: |
+          WORK="$(mktemp -d)"
+          printf '#!/bin/sh\necho dummy\n' > "$WORK/sunset-linux-manager"
+          chmod 0755 "$WORK/sunset-linux-manager"
+          SLM_INSTALL_ROOT="$WORK/prefix" bash scripts/install.sh \
+            --binary "$WORK/sunset-linux-manager" > "$WORK/install1.log"
+          test "$(stat -c %a "$WORK/prefix/etc/sunset-linux-manager/server.env")" = "600"
+          test "$(stat -c %a "$WORK/prefix/etc/sunset-linux-manager/agent.env")" = "600"
+          test -x "$WORK/prefix/usr/local/bin/sunset-linux-manager"
+          TOKEN1="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/prefix/etc/sunset-linux-manager/agent.env")"
+          SLM_INSTALL_ROOT="$WORK/prefix" bash scripts/install.sh \
+            --binary "$WORK/sunset-linux-manager" > "$WORK/install2.log"
+          TOKEN2="$(sed -n 's/^AGENT_TOKEN=//p' "$WORK/prefix/etc/sunset-linux-manager/agent.env")"
+          test "$TOKEN1" = "$TOKEN2"
+          grep -q '^SEED_DEMO=0$' "$WORK/prefix/etc/sunset-linux-manager/server.env"
+          SLM_INSTALL_ROOT="$WORK/prefix" bash scripts/uninstall.sh
+          test ! -e "$WORK/prefix/usr/local/bin/sunset-linux-manager"
+          test -f "$WORK/prefix/etc/sunset-linux-manager/server.env"
+          SLM_INSTALL_ROOT="$WORK/prefix" bash scripts/uninstall.sh --purge --yes
+          test ! -e "$WORK/prefix/etc/sunset-linux-manager"
+          echo "설치·제거 접두사 스모크 통과"
+
   container:
+    name: 컨테이너 이미지·스택 스모크 (보조 경로)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: build server image
-        run: docker build -f deploy/container/Containerfile.server -t sunset-linux-manager/server:ci .
-      - name: build agent image
-        run: docker build -f deploy/container/Containerfile.agent -t sunset-linux-manager/agent:ci .
+      - name: build image (단일 바이너리)
+        run: docker build -f deploy/container/Containerfile -t sunset-linux-manager:ci .
       - name: "smoke test stack (운영 전제: 데모 계정 없음)"
         env:
           COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
@@ -86,13 +265,14 @@ jobs:
             if curl -fsS http://127.0.0.1:3300/api/health >/dev/null; then break; fi
             sleep 3
           done
-          SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" bash scripts/smoke-test.sh http://127.0.0.1:3300
+          SMOKE_DEMO=1 SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+            bash scripts/smoke-test.sh http://127.0.0.1:3300
       - name: cleanup stack
         if: always()
         env:
           COMPOSE_PROJECT_NAME: sunset-linux-manager-ci
-          AGENT_TOKEN: cleanup
-          ADMIN_PASSWORD: cleanup
+          AGENT_TOKEN: ci-cleanup-token
+          ADMIN_PASSWORD: ci-cleanup-password
         run: |
           docker compose -f deploy/podman/compose.yaml logs --tail 80 || true
           docker compose -f deploy/podman/compose.yaml down -v --remove-orphans || true

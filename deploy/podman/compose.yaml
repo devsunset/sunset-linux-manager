@@ -1,8 +1,14 @@
-# SUNSET Linux Manager - Podman compose 스택
+# SUNSET Linux Manager - Podman compose 스택 (보조 배포 경로)
+#
+# 기본 설치는 리눅스 호스트에 단일 바이너리를 직접 설치하는 방식입니다
+# (scripts/install.sh). 이 스택은 Windows/macOS 체험과 평가용 보조
+# 경로로, 같은 바이너리 이미지를 serve/agent 두 역할로 실행합니다.
+# 컨테이너 에이전트는 가상 계정(mock) 모드입니다. 실제 호스트 계정
+# 관리는 호스트 systemd 설치를 쓰세요(docs/deployment.md).
 #
 # 사용법 (저장소 루트에서):
-#   ./full-setup.sh            # 권장: 비밀값 생성부터 기동·헬스 체크까지 자동
-#   ./full-setup.sh --demo     # 데모 계정을 명시적으로 켜는 경우에만
+#   ./full-setup.sh --podman          # 비밀값 생성부터 기동·헬스 체크까지 자동
+#   ./full-setup.sh --podman --demo   # 데모 계정을 명시적으로 켜는 경우에만
 #   podman compose -f deploy/podman/compose.yaml up -d --build
 #     (직접 실행 시 AGENT_TOKEN/ADMIN_PASSWORD를 반드시 주입해야 합니다.
 #      기본 비밀번호·기본 토큰은 없습니다. 없으면 기동이 거부됩니다.)
@@ -15,8 +21,6 @@
 #   명시적으로 바꾸고 앞단에 TLS 리버스 프록시를 두는 구성에서만 하세요.
 # - agent와 server는 데이터 볼륨을 공유하지 않습니다. 공유하는 것은
 #   Unix 소켓 디렉터리(slm-run)뿐이라, 에이전트가 서버 DB에 접근할 수 없습니다.
-# - 컨테이너 에이전트는 데모(mock) 모드입니다. 실제 호스트 계정 관리는
-#   에이전트를 호스트 systemd 서비스로 설치하세요(docs/deployment.md).
 # 호스트 포트 기본 3300 (SUNSET CMS 3000/3001, GATEWAY 3200과 겹치지 않음).
 
 name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}
@@ -25,13 +29,15 @@ services:
   agent:
     build:
       context: ../..
-      dockerfile: deploy/container/Containerfile.agent
-    image: sunset-linux-manager/agent:latest
+      dockerfile: deploy/container/Containerfile
+    image: sunset-linux-manager:latest
+    command: ["agent"]
+    user: "1000:1000"
     restart: unless-stopped
     environment:
       AGENT_MODE: ${AGENT_MODE:-mock}
       # 기본값 없음: 미설정 시 compose가 오류로 중단합니다.
-      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN is required (run ./full-setup.sh or set a random token)}
+      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN 환경변수가 필요합니다. full-setup.sh --podman 을 쓰거나 무작위 토큰을 주입하세요}
       AGENT_SOCKET: /run/slm/agent.sock
       AGENT_STATE_FILE: /data/agent-state.json
     cap_drop:
@@ -61,8 +67,10 @@ services:
   server:
     build:
       context: ../..
-      dockerfile: deploy/container/Containerfile.server
-    image: sunset-linux-manager/server:latest
+      dockerfile: deploy/container/Containerfile
+    image: sunset-linux-manager:latest
+    command: ["serve"]
+    user: "1000:1000"
     restart: unless-stopped
     environment:
       SERVER_HOST: "0.0.0.0"
@@ -70,12 +78,13 @@ services:
       DATA_DIR: /data
       FILES_ROOT: /data/files
       AGENT_SOCKET: /run/slm/agent.sock
-      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN is required (run ./full-setup.sh or set a random token)}
+      AGENT_TOKEN: ${AGENT_TOKEN:?AGENT_TOKEN 환경변수가 필요합니다. full-setup.sh --podman 을 쓰거나 무작위 토큰을 주입하세요}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       # 기본 비밀번호 없음: full-setup이 무작위 생성해 한 번만 안내합니다.
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required (run ./full-setup.sh or set a strong password)}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD 환경변수가 필요합니다. full-setup.sh --podman 을 쓰거나 무작위 비밀번호를 주입하세요}
       # 데모 계정은 명시적 opt-in(SEED_DEMO=1)에서만 생성됩니다.
       SEED_DEMO: ${SEED_DEMO:-0}
+      DEMO_MODE: ${SEED_DEMO:-0}
       SESSION_HOURS: ${SESSION_HOURS:-12}
     cap_drop:
       - ALL
@@ -107,8 +116,6 @@ services:
 
 volumes:
   # 프로젝트명 접두사로 체크아웃마다 분리됩니다(full-setup이 고유화).
-  # 구버전 공유 볼륨(sunset-linux-manager-data)은 자동 이전되지 않습니다.
-  # 이전 방법은 docs/deployment.md의 "볼륨 분리 이전"을 참고하세요.
   slm-server-data:
     name: ${COMPOSE_PROJECT_NAME:-sunset-linux-manager}-server-data
   slm-agent-data:

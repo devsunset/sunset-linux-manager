@@ -1,21 +1,26 @@
 [Unit]
 Description=SUNSET Linux Manager console+API (non-privileged)
+Documentation=https://github.com/devsunset/sunset-linux-manager
 After=network-online.target sunset-linux-manager-agent.service
 Wants=network-online.target sunset-linux-manager-agent.service
 
 [Service]
 Type=simple
 # 콘솔+API는 전용 비특권 계정으로만 돕니다. root로 바꾸지 마세요.
+# 바이너리 자체도 root 실행을 거부합니다.
 User=sunset-manager
 Group=sunset-manager
-# server.env는 root:sunset-manager 0640입니다(SEED_DEMO=0, 무작위 비밀값).
+# server.env는 0600(root 전용)입니다. systemd가 root로 읽어 주입하므로
+# 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
 EnvironmentFile=/etc/sunset-linux-manager/server.env
-ExecStart=/usr/bin/node /opt/sunset-linux-manager/apps/server/dist/index.js
+ExecStart=/usr/local/bin/sunset-linux-manager serve
 Restart=on-failure
 RestartSec=3
 StateDirectory=sunset-linux-manager-server
 StateDirectoryMode=0750
 UMask=0027
+LimitNOFILE=8192
+# 하드닝: 상태 디렉터리만 쓰기 허용, 나머지는 읽기 전용입니다.
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/sunset-linux-manager-server

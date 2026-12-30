@@ -1,5 +1,12 @@
 @echo off
-rem SUNSET Linux Manager 원클릭 셋업 (Windows)
+rem SUNSET Linux Manager 원클릭 셋업 (Windows 체험 전용)
+rem
+rem 이 파일은 Windows에서 Podman 스택(가상 계정 mock)으로 제품을
+rem 체험하기 위한 보조 경로입니다. 실제 리눅스 호스트 계정 관리는
+rem 리눅스 서버에서 단일 바이너리를 직접 설치해야 합니다:
+rem   ./full-setup.sh --host   또는   sudo scripts/install.sh
+rem (판단 근거: docs/deployment.md "Windows full-setup.bat" 참고)
+rem
 rem Podman 확인/설치 -> 머신 시작 -> compose 탐색 -> .env 생성 -> 빌드/기동 -> 헬스 체크
 rem 사용법: full-setup.bat [--demo] [--reset] [--yes]
 rem
@@ -186,7 +193,7 @@ exit /b 1
 :healthy
 echo.
 echo ============================================================
-echo  SUNSET Linux Manager 설치 완료
+echo  SUNSET Linux Manager 설치 완료 (Windows 체험용 Podman 스택, 가상 계정 mock)
 echo  접속:     http://localhost:!CONSOLE_PORT_NOW!
 if defined NEW_ADMIN_PASSWORD (
   echo  관리자:   !ADMIN_USER_NOW! / !NEW_ADMIN_PASSWORD!
@@ -201,6 +208,7 @@ if "!SEED_NOW!"=="1" (
   echo  데모 계정은 만들지 않았습니다^(SEED_DEMO=0^).
   echo  체험용 데모 계정이 필요하면 full-setup.bat --demo 로 실행하세요.
 )
+echo  실제 호스트 계정 관리는 리눅스에서 full-setup.sh --host 로 설치하세요.
 echo ============================================================
 endlocal
 exit /b 0
