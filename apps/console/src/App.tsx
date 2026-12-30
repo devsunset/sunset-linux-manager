@@ -18,6 +18,17 @@ import Settings, { PasswordForm } from "./pages/Settings";
 
 type Page = "dashboard" | "files" | "users" | "groups" | "terminal" | "shares" | "audit" | "settings";
 
+/**
+ * Parse the hash route. Both the plain form ("#terminal") and the slashed
+ * form with a query ("#/terminal?cwd=/some/path", used by the file manager's
+ * "open terminal here") are accepted.
+ */
+function pageFromHash(): Page | null {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const name = raw.split("?")[0] as Page;
+  return NAV.some((n) => n.page === name) ? name : null;
+}
+
 const NAV: { page: Page; label: MsgKey; perm: string; icon: React.ReactNode }[] = [
   { page: "dashboard", label: "navDashboard", perm: "dashboard.read", icon: <Gauge size={18} /> },
   { page: "files", label: "navFiles", perm: "files.read", icon: <FolderOpen size={18} /> },
@@ -58,14 +69,29 @@ export default function App() {
   const [user, setUser] = useState<ConsoleUser | null>(null);
   const [agent, setAgent] = useState<AgentInfo>({ mode: "demo", ok: false });
   const [settings, setSettings] = useState<SiteSettings>({ siteName: "SUNSET Linux Manager", terminalEnabled: true });
-  const [page, setPageState] = useState<Page>(() => {
-    const h = window.location.hash.replace("#", "") as Page;
-    return NAV.some((n) => n.page === h) ? h : "dashboard";
-  });
+  const [page, setPageState] = useState<Page>(() => pageFromHash() ?? "dashboard");
   const setPage = useCallback((p: Page) => {
     setPageState(p);
-    if (window.location.hash !== `#${p}`) window.history.replaceState(null, "", `#${p}`);
+    // Keep an existing "#/terminal?cwd=…" hash intact; TerminalPage reads it.
+    const keepTerminalHash = p === "terminal" && pageFromHash() === "terminal";
+    if (!keepTerminalHash && window.location.hash !== `#${p}`) {
+      window.history.replaceState(null, "", `#${p}`);
+    }
   }, []);
+  // Follow hash changes made outside the nav (file manager "open terminal
+  // here" sets "#/terminal?cwd=…", browser back/forward, manual edits).
+  useEffect(() => {
+    const onHashChange = () => {
+      const p = pageFromHash();
+      if (p) { setPageState(p); setSidebarOpen(false); }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  // Once visited, the terminal stays mounted (hidden) so its sessions and
+  // scrollback survive switching to another menu and back.
+  const [terminalVisited, setTerminalVisited] = useState(() => pageFromHash() === "terminal");
+  useEffect(() => { if (page === "terminal") setTerminalVisited(true); }, [page]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [pwModal, setPwModal] = useState(false);
@@ -117,8 +143,8 @@ export default function App() {
   };
 
   const ctx = useMemo(
-    () => (user ? { lang, t, user, can, agent, settings, setSettings, toast, confirm } : null),
-    [lang, t, user, can, agent, settings, toast, confirm],
+    () => (user ? { lang, skin, t, user, can, agent, settings, setSettings, toast, confirm } : null),
+    [lang, skin, t, user, can, agent, settings, toast, confirm],
   );
 
   if (booting) {
@@ -227,7 +253,12 @@ export default function App() {
             {page === "files" && (can("files.read") ? <Files /> : <p className="empty">{t("noPermission")}</p>)}
             {page === "users" && (can("users.read") ? <UsersPage /> : <p className="empty">{t("noPermission")}</p>)}
             {page === "groups" && (can("groups.read") ? <Groups /> : <p className="empty">{t("noPermission")}</p>)}
-            {page === "terminal" && (can("terminal.use") ? <Suspense fallback={<Spinner />}><TerminalPage /></Suspense> : <p className="empty">{t("noPermission")}</p>)}
+            {page === "terminal" && !can("terminal.use") && <p className="empty">{t("noPermission")}</p>}
+            {terminalVisited && can("terminal.use") && (
+              <div className="terminal-keepalive" hidden={page !== "terminal"}>
+                <Suspense fallback={<Spinner />}><TerminalPage /></Suspense>
+              </div>
+            )}
             {page === "shares" && (can("files.share") ? <Shares /> : <p className="empty">{t("noPermission")}</p>)}
             {page === "audit" && (can("audit.read") ? <Audit /> : <p className="empty">{t("noPermission")}</p>)}
             {page === "settings" && <Settings />}

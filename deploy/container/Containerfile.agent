@@ -2,6 +2,8 @@
 # 컨테이너에서는 데모(mock) 모드로만 씁니다. 실제 호스트 계정 관리는
 # deploy/systemd/install-agent.sh 로 호스트 서비스로 설치하세요.
 FROM docker.io/library/node:24-alpine AS build
+# node-pty(실제 PTY) 네이티브 모듈 빌드 도구
+RUN apk add --no-cache python3 make g++
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
@@ -16,7 +18,7 @@ RUN npm run build -w @sunset-linux/shared \
  && npm prune --omit=dev --no-audit --no-fund || true
 
 FROM docker.io/library/node:24-alpine
-RUN apk add --no-cache bash coreutils tini \
+RUN apk add --no-cache bash coreutils tini libstdc++ \
  && mkdir -p /data /run/slm /home/demo /home/operator1 /home/viewer1 \
  && chown -R node:node /data /run/slm /home/demo /home/operator1 /home/viewer1
 WORKDIR /app

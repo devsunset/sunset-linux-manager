@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_SHELLS,
+  clampTerminalSize,
   hasPermission,
   isAllowedShell,
   isReservedName,
@@ -78,5 +79,14 @@ describe("이름 검증/예약어/주입 거부", () => {
     expect(isAllowedShell("/bin/bash")).toBe(true);
     expect(isAllowedShell("/bin/zsh")).toBe(false);
     expect(isAllowedShell("/bin/bash;id")).toBe(false);
+  });
+});
+
+describe("터미널 크기 clamp", () => {
+  it("기본값/범위 제한", () => {
+    expect(clampTerminalSize(undefined, undefined)).toEqual({ cols: 80, rows: 24 });
+    expect(clampTerminalSize(120, 40)).toEqual({ cols: 120, rows: 40 });
+    expect(clampTerminalSize(99999, 0)).toEqual({ cols: 500, rows: 1 });
+    expect(clampTerminalSize("wide", Number.NaN)).toEqual({ cols: 80, rows: 24 });
   });
 });

@@ -6,12 +6,20 @@ import type { ServerConfig } from "./config.js";
 import type { AccountRow, Db } from "./db.js";
 import { badRequest } from "./errors.js";
 
+export interface TerminalSessionOwner {
+  accountId: number;
+  /** 본인 Linux 계정명 */
+  username: string;
+  /** 범위 기준 상대경로 ("" = 루트) */
+  cwd: string;
+}
+
 export interface AppContext {
   config: ServerConfig;
   db: Db;
   agent: AgentClient;
-  /** 터미널 세션 소유자 매핑 (세션 id -> 콘솔 계정 id). 다른 사용자의 세션 접근 차단용. */
-  terminalOwners: Map<string, number>;
+  /** 터미널 세션 소유자 매핑 (세션 id -> 소유 정보). 다른 사용자의 세션 접근 차단용. */
+  terminalSessions: Map<string, TerminalSessionOwner>;
 }
 
 declare module "fastify" {

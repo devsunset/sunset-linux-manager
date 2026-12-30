@@ -1,53 +1,231 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { isAllowedShell } from "@sunset-linux/shared";
+import { clampTerminalSize, isAllowedShell, type TerminalSessionInfo } from "@sunset-linux/shared";
 import type { TerminalUserInfo } from "./backend.js";
 import { AgentError, badRequest, notFound } from "./errors.js";
 
 const MAX_BUFFER_BYTES = 256 * 1024;
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_INPUT_BYTES = 64 * 1024;
+/** 멀티 탭 허용: 계정당 동시 세션 상한 (최소 5탭 보장). */
+const DEFAULT_MAX_SESSIONS_PER_USER = 8;
+const DEFAULT_MAX_SESSIONS = 50;
+
+/** node-pty 최소 인터페이스. 정적 import 없이 동적 로드해 폴백을 가능하게 한다. */
+interface PtyProcess {
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  kill(signal?: string): void;
+  onData(listener: (data: string) => void): void;
+  onExit(listener: (event: { exitCode: number; signal?: number }) => void): void;
+}
+interface PtyModule {
+  spawn(
+    file: string,
+    args: string[],
+    options: {
+      name: string;
+      cols: number;
+      rows: number;
+      cwd: string;
+      env: Record<string, string>;
+      uid?: number;
+      gid?: number;
+    },
+  ): PtyProcess;
+}
+
+let cachedPty: PtyModule | null | undefined;
+
+/**
+ * node-pty(MIT, optionalDependency)를 로드한다.
+ * 네이티브 모듈은 빌드 도구(python3/make/g++)가 있는 환경에서만 설치되므로,
+ * 로드 실패 시 null을 돌려주고 파이프 셸로 폴백한다(기능은 유지, PTY 특성만 상실).
+ */
+export function loadPty(): PtyModule | null {
+  if (cachedPty !== undefined) return cachedPty;
+  try {
+    const require = createRequire(import.meta.url);
+    cachedPty = require("node-pty") as PtyModule;
+  } catch {
+    cachedPty = null;
+  }
+  return cachedPty;
+}
+
+export function ptyAvailable(): boolean {
+  return loadPty() !== null;
+}
 
 interface Session {
   id: string;
   username: string;
-  child: ChildProcess;
+  /** 범위 기준 상대경로 ("" = 루트) */
+  cwd: string;
+  cols: number;
+  rows: number;
+  pty: PtyProcess | null;
+  child: ChildProcess | null;
   /** 절대 오프셋 기준 버퍼. 앞부분을 잘라내면 baseOffset이 그만큼 늘어난다. */
   buffer: Buffer;
   baseOffset: number;
   totalWritten: number;
   alive: boolean;
+  exitCode: number | null;
   lastActivityAt: number;
   idleTimer: NodeJS.Timeout;
 }
 
 export interface TerminalOptions {
   mode: "mock" | "host";
-  /** mock 모드 작업 디렉터리. 없으면 사용자별 임시 홈 대체 디렉터리를 만든다. */
+  /** mock 모드 기준 디렉터리. 없으면 사용자별 임시 홈 대체 디렉터리를 만든다. */
   mockCwd?: string;
+  /** 전체 동시 세션 상한 */
   maxSessions?: number;
+  /** 계정당 동시 세션 상한 (멀티 탭) */
+  maxSessionsPerUser?: number;
   idleTimeoutMs?: number;
+  /** 테스트용: PTY 사용 강제 끄기 (파이프 폴백 검증) */
+  disablePty?: boolean;
+}
+
+export interface TerminalCreateOptions {
+  /** 범위 기준 상대경로 ("" = 루트) */
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+}
+
+export interface TerminalOutput {
+  data: string;
+  next: number;
+  alive: boolean;
+  exitCode: number | null;
+}
+
+export interface TerminalSessionDetail extends TerminalSessionInfo {
+  cols: number;
+  rows: number;
+  alive: boolean;
+  exitCode: number | null;
+  /** true면 실제 PTY, false면 파이프 폴백 */
+  pty: boolean;
+}
+
+/** 상대경로 정규화 + 탈출 거부. 절대경로/`..`/NUL은 거부한다. */
+export function normalizeTerminalCwd(cwd: string | undefined): string {
+  if (cwd === undefined || cwd === "") return "";
+  if (typeof cwd !== "string" || cwd.includes("\0") || isAbsolute(cwd)) {
+    throw badRequest("터미널 시작 경로가 올바르지 않습니다.");
+  }
+  const segments: string[] = [];
+  for (const segment of cwd.replace(/\\/g, "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") throw badRequest("터미널 시작 경로가 허용 범위를 벗어났습니다.");
+    segments.push(segment);
+  }
+  return segments.join("/");
+}
+
+function isWithin(root: string, target: string): boolean {
+  return target === root || target.startsWith(root + sep);
 }
 
 /**
- * 웹 터미널 세션. PTY 없이 파이프 기반 대화형 셸을 spawn한다.
- * - argv 배열 + shell:false, 환경변수 화이트리스트(TERM/PATH/HOME/USER/LANG)
+ * 기준 디렉터리(base) 아래 상대경로를 실제 작업 디렉터리로 매핑한다.
+ * - 없으면 생성한다 (host+root면 대상 사용자 소유로 chown).
+ * - realpath 기준으로 심볼릭 링크 탈출을 차단한다.
+ */
+function resolveSessionCwd(
+  base: string,
+  relCwd: string,
+  owner: { uid?: number; gid?: number } | null,
+): string {
+  mkdirSync(base, { recursive: true });
+  const realBase = realpathSync(base);
+  const candidate = relCwd ? join(realBase, ...relCwd.split("/")) : realBase;
+  if (!isWithin(realBase, resolve(candidate))) {
+    throw badRequest("터미널 시작 경로가 허용 범위를 벗어났습니다.");
+  }
+  let existing = candidate;
+  const rest: string[] = [];
+  while (!existsSync(existing)) {
+    rest.unshift(basename(existing));
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  const realExisting = realpathSync(existing);
+  if (!isWithin(realBase, realExisting)) {
+    throw badRequest("터미널 시작 경로가 허용 범위를 벗어났습니다.");
+  }
+  const target = rest.length ? join(realExisting, ...rest) : realExisting;
+  if (!isWithin(realBase, target)) {
+    throw badRequest("터미널 시작 경로가 허용 범위를 벗어났습니다.");
+  }
+  if (existsSync(target) && !statSync(target).isDirectory()) {
+    throw badRequest("터미널 시작 경로가 디렉터리가 아닙니다.");
+  }
+  mkdirSync(target, { recursive: true });
+  if (owner && owner.uid !== undefined && owner.gid !== undefined) {
+    try {
+      chownSync(target, owner.uid, owner.gid);
+    } catch {
+      // chown 실패는 치명적이지 않다. 셸은 uid 강등 상태로 뜨고 접근 불가면 셸이 알린다.
+    }
+  }
+  const realTarget = realpathSync(target);
+  if (!isWithin(realBase, realTarget)) {
+    throw badRequest("터미널 시작 경로가 허용 범위를 벗어났습니다.");
+  }
+  return realTarget;
+}
+
+/** 버퍼 끝의 불완전한 UTF-8 시퀀스 바이트 수 (다음 청크와 합쳐 디코딩하기 위해 보류). */
+function incompleteUtf8Tail(buf: Buffer): number {
+  const maxBack = Math.min(buf.length, 3);
+  for (let back = 1; back <= maxBack; back++) {
+    const byte = buf[buf.length - back];
+    if (byte === undefined) break;
+    if ((byte & 0x80) === 0) return 0;
+    if ((byte & 0xc0) === 0xc0) {
+      const needed = (byte & 0xe0) === 0xc0 ? 2 : (byte & 0xf0) === 0xe0 ? 3 : 4;
+      return back < needed ? back : 0;
+    }
+  }
+  return 0;
+}
+
+/**
+ * 웹 터미널 세션. node-pty가 있으면 실제 PTY로, 없으면 파이프 셸로 연다.
+ * - argv 배열 + shell:false, 환경변수 화이트리스트
  * - host 모드에서 에이전트가 root면 해당 사용자의 uid/gid로 강등 실행한다.
- * - 출력 버퍼 상한 256KB, 유휴 10분 종료, 동시 세션 상한.
+ * - 본인 Linux 계정 셸만 사용한다(서버가 linux_username으로만 세션을 만든다).
+ * - 출력 버퍼 상한 256KB, 유휴 타임아웃, 전체/계정당 동시 세션 상한.
  */
 export class TerminalManager {
   private readonly sessions = new Map<string, Session>();
-  private readonly options: Required<Omit<TerminalOptions, "mockCwd">> & { mockCwd?: string };
+  private readonly options: {
+    mode: "mock" | "host";
+    mockCwd?: string;
+    maxSessions: number;
+    maxSessionsPerUser: number;
+    idleTimeoutMs: number;
+    disablePty: boolean;
+  };
 
   constructor(options: TerminalOptions) {
     this.options = {
       mode: options.mode,
       mockCwd: options.mockCwd,
-      maxSessions: options.maxSessions ?? 10,
+      maxSessions: options.maxSessions ?? DEFAULT_MAX_SESSIONS,
+      maxSessionsPerUser: options.maxSessionsPerUser ?? DEFAULT_MAX_SESSIONS_PER_USER,
       idleTimeoutMs: options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
+      disablePty: options.disablePty ?? false,
     };
   }
 
@@ -55,66 +233,79 @@ export class TerminalManager {
     return [...this.sessions.values()].filter((s) => s.alive).length;
   }
 
-  create(user: TerminalUserInfo): { id: string; username: string } {
+  activeCountFor(username: string): number {
+    return [...this.sessions.values()].filter((s) => s.alive && s.username === username).length;
+  }
+
+  get usesPty(): boolean {
+    return !this.options.disablePty && ptyAvailable();
+  }
+
+  create(user: TerminalUserInfo, createOptions: TerminalCreateOptions = {}): TerminalSessionInfo {
     if (this.activeCount >= this.options.maxSessions) {
       throw new AgentError(429, "TOO_MANY_SESSIONS", "동시 터미널 세션 상한에 도달했습니다.");
+    }
+    if (this.activeCountFor(user.username) >= this.options.maxSessionsPerUser) {
+      throw new AgentError(
+        429,
+        "TOO_MANY_SESSIONS",
+        `계정당 동시 터미널 세션 상한(${this.options.maxSessionsPerUser}개)에 도달했습니다. 사용하지 않는 탭을 종료해 주세요.`,
+      );
     }
     if (!isAllowedShell(user.shell) || user.shell === "/usr/sbin/nologin" || user.shell === "/bin/false") {
       throw badRequest("이 계정은 로그인 셸이 없어 터미널을 사용할 수 없습니다.");
     }
-    // mock에서는 실제 셸 바이너리로 가상 세션을 연다. /bin/bash가 없으면 /bin/sh.
     const shellPath =
       this.options.mode === "mock" && user.shell === "/bin/bash" && !existsSync("/bin/bash")
         ? "/bin/sh"
         : user.shell;
 
-    let cwd: string;
-    let home: string;
-    if (this.options.mode === "mock") {
-      cwd = this.options.mockCwd ?? join(tmpdir(), `slm-home-${user.username}`);
-      mkdirSync(cwd, { recursive: true });
-      home = cwd;
-    } else {
-      cwd = existsSync(user.home) ? user.home : tmpdir();
-      home = user.home;
-    }
-
-    const env: NodeJS.ProcessEnv = {
-      TERM: "xterm-256color",
-      PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-      HOME: home,
-      USER: user.username,
-      LANG: "C.UTF-8",
-    };
-
-    const spawnOptions: Parameters<typeof spawn>[2] = {
-      shell: false,
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    };
-    // host + root 에이전트: 대상 사용자로 강등해서 실행한다.
-    if (
+    const relCwd = normalizeTerminalCwd(createOptions.cwd);
+    const { cols, rows } = clampTerminalSize(createOptions.cols, createOptions.rows);
+    const isRootAgent =
       this.options.mode === "host" &&
       typeof process.getuid === "function" &&
       process.getuid() === 0 &&
       user.uid !== undefined &&
-      user.gid !== undefined
-    ) {
-      spawnOptions.uid = user.uid;
-      spawnOptions.gid = user.gid;
+      user.gid !== undefined;
+
+    let cwd: string;
+    let home: string;
+    if (this.options.mode === "mock") {
+      const base = this.options.mockCwd ?? join(tmpdir(), `slm-home-${user.username}`);
+      cwd = resolveSessionCwd(base, relCwd, null);
+      home = realpathSync(base);
+    } else {
+      const base = existsSync(user.home) ? user.home : join(tmpdir(), `slm-home-${user.username}`);
+      cwd = resolveSessionCwd(base, relCwd, isRootAgent ? { uid: user.uid, gid: user.gid } : null);
+      home = user.home;
     }
 
-    const child = spawn(shellPath, ["-i"], spawnOptions);
+    const env: Record<string, string> = {
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      HOME: home,
+      USER: user.username,
+      LOGNAME: user.username,
+      SHELL: shellPath,
+      LANG: "C.UTF-8",
+    };
+
     const id = randomUUID();
     const session: Session = {
       id,
       username: user.username,
-      child,
+      cwd: relCwd,
+      cols,
+      rows,
+      pty: null,
+      child: null,
       buffer: Buffer.alloc(0),
       baseOffset: 0,
       totalWritten: 0,
       alive: true,
+      exitCode: null,
       lastActivityAt: Date.now(),
       idleTimer: setTimeout(() => this.close(id), this.options.idleTimeoutMs),
     };
@@ -130,21 +321,62 @@ export class TerminalManager {
       }
       this.touch(session);
     };
-    child.stdout?.on("data", append);
-    child.stderr?.on("data", append);
-    child.on("error", (err) => {
-      append(Buffer.from(`\r\n[터미널 시작 실패: ${err.message}]\r\n`, "utf8"));
+    const onExit = (code: number | null): void => {
+      if (!session.alive) return;
       session.alive = false;
-    });
-    child.on("close", () => {
-      session.alive = false;
+      session.exitCode = code;
       clearTimeout(session.idleTimer);
-      // 종료된 세션은 출력 조회 기회를 준 뒤 정리한다.
       setTimeout(() => this.sessions.delete(id), 60_000).unref?.();
-    });
+    };
+
+    const pty = this.options.disablePty ? null : loadPty();
+    if (pty) {
+      try {
+        const proc = pty.spawn(shellPath, ["-i"], {
+          name: "xterm-256color",
+          cols,
+          rows,
+          cwd,
+          env,
+          ...(isRootAgent ? { uid: user.uid, gid: user.gid } : {}),
+        });
+        session.pty = proc;
+        proc.onData((data) => append(Buffer.from(data, "utf8")));
+        proc.onExit(({ exitCode }) => onExit(exitCode));
+      } catch (err) {
+        clearTimeout(session.idleTimer);
+        throw new AgentError(
+          500,
+          "TERMINAL_START_FAILED",
+          `터미널을 시작할 수 없습니다: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      // 파이프 폴백: PTY가 없어 stty size/작업 제어/전화면 앱은 동작하지 않는다.
+      // resize는 크기 기록 + SIGWINCH 통지까지만 가능하다(한계).
+      const spawnOptions: Parameters<typeof spawn>[2] = {
+        shell: false,
+        cwd,
+        env: { ...env, COLUMNS: String(cols), LINES: String(rows) },
+        stdio: ["pipe", "pipe", "pipe"],
+      };
+      if (isRootAgent) {
+        spawnOptions.uid = user.uid;
+        spawnOptions.gid = user.gid;
+      }
+      const child = spawn(shellPath, ["-i"], spawnOptions);
+      session.child = child;
+      child.stdout?.on("data", append);
+      child.stderr?.on("data", append);
+      child.on("error", (err) => {
+        append(Buffer.from(`\r\n[터미널 시작 실패: ${err.message}]\r\n`, "utf8"));
+        onExit(null);
+      });
+      child.on("close", (code) => onExit(code));
+    }
 
     this.sessions.set(id, session);
-    return { id, username: user.username };
+    return { id, username: user.username, cwd: relCwd };
   }
 
   private touch(session: Session): void {
@@ -160,6 +392,20 @@ export class TerminalManager {
     return session;
   }
 
+  info(id: string): TerminalSessionDetail {
+    const session = this.get(id);
+    return {
+      id: session.id,
+      username: session.username,
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      alive: session.alive,
+      exitCode: session.exitCode,
+      pty: session.pty !== null,
+    };
+  }
+
   input(id: string, data: string): void {
     const session = this.get(id);
     if (!session.alive) throw badRequest("이미 종료된 터미널 세션입니다.");
@@ -167,15 +413,46 @@ export class TerminalManager {
       throw badRequest("입력 크기가 상한을 초과했습니다.");
     }
     this.touch(session);
-    session.child.stdin?.write(data);
+    if (session.pty) session.pty.write(data);
+    else session.child?.stdin?.write(data);
   }
 
-  output(id: string, since: number): { data: string; next: number; alive: boolean } {
+  resize(id: string, colsInput: unknown, rowsInput: unknown): { cols: number; rows: number } {
+    const session = this.get(id);
+    const { cols, rows } = clampTerminalSize(colsInput, rowsInput);
+    session.cols = cols;
+    session.rows = rows;
+    this.touch(session);
+    if (session.alive) {
+      if (session.pty) {
+        try {
+          session.pty.resize(cols, rows);
+        } catch {
+          // 종료 직후 경합이면 무시한다.
+        }
+      } else {
+        session.child?.kill("SIGWINCH");
+      }
+    }
+    return { cols, rows };
+  }
+
+  output(id: string, since: number): TerminalOutput {
     const session = this.get(id);
     const start = Math.max(since, session.baseOffset);
     const from = start - session.baseOffset;
-    const data = session.buffer.subarray(from).toString("utf8");
-    return { data, next: session.totalWritten, alive: session.alive };
+    let slice = session.buffer.subarray(from);
+    let holdBack = 0;
+    if (session.alive) {
+      holdBack = incompleteUtf8Tail(slice);
+      if (holdBack > 0) slice = slice.subarray(0, slice.length - holdBack);
+    }
+    return {
+      data: slice.toString("utf8"),
+      next: session.totalWritten - holdBack,
+      alive: session.alive,
+      exitCode: session.exitCode,
+    };
   }
 
   close(id: string): void {
@@ -184,10 +461,27 @@ export class TerminalManager {
     clearTimeout(session.idleTimer);
     if (session.alive) {
       session.alive = false;
-      session.child.kill("SIGTERM");
-      setTimeout(() => {
-        if (!session.child.killed) session.child.kill("SIGKILL");
-      }, 2000).unref?.();
+      if (session.pty) {
+        try {
+          session.pty.kill("SIGTERM");
+        } catch {
+          // 이미 종료된 경우 무시
+        }
+        const proc = session.pty;
+        setTimeout(() => {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // 이미 종료된 경우 무시
+          }
+        }, 2000).unref?.();
+      } else if (session.child) {
+        const child = session.child;
+        child.kill("SIGTERM");
+        setTimeout(() => {
+          if (!child.killed) child.kill("SIGKILL");
+        }, 2000).unref?.();
+      }
     }
     this.sessions.delete(id);
   }

@@ -92,7 +92,7 @@ export class AgentClient {
     });
   }
 
-  async health(): Promise<{ ok: boolean; mode: string; version: string } | null> {
+  async health(): Promise<{ ok: boolean; mode: string; version: string; pty?: boolean } | null> {
     try {
       return await this.call("GET", "/health");
     } catch {

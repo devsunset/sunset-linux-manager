@@ -48,7 +48,16 @@ const passwordSchema = z.object({
 
 const createGroupSchema = z.object({ name: z.string() });
 const memberSchema = z.object({ username: nameRefSchema });
-const terminalCreateSchema = z.object({ username: nameRefSchema });
+const terminalCreateSchema = z.object({
+  username: nameRefSchema,
+  cwd: z.string().max(1024).optional(),
+  cols: z.number().int().optional(),
+  rows: z.number().int().optional(),
+});
+const terminalResizeSchema = z.object({
+  cols: z.number().int(),
+  rows: z.number().int(),
+});
 const terminalInputSchema = z.object({ data: z.string().max(64 * 1024) });
 
 function tokenMatches(provided: string | undefined, expected: string): boolean {
@@ -133,7 +142,7 @@ export function createAgent(options: AgentOptions): AgentHandle {
     }
 
     if (method === "GET" && path === "/health") {
-      sendJson(res, 200, { ok: true, mode: backend.mode, version: AGENT_VERSION });
+      sendJson(res, 200, { ok: true, mode: backend.mode, version: AGENT_VERSION, pty: terminals.usesPty });
       return;
     }
     if (method === "GET" && path === "/system") {
@@ -219,7 +228,11 @@ export function createAgent(options: AgentOptions): AgentHandle {
         const body = parseBody(terminalCreateSchema, await readJsonBody(req));
         const user = await backend.terminalUser(body.username);
         if (!user) throw notFound(`리눅스 사용자 '${body.username}'을(를) 찾을 수 없습니다.`);
-        sendJson(res, 201, terminals.create(user));
+        sendJson(
+          res,
+          201,
+          terminals.create(user, { cwd: body.cwd, cols: body.cols, rows: body.rows }),
+        );
         return;
       }
       const id = segments[2];
@@ -228,6 +241,15 @@ export function createAgent(options: AgentOptions): AgentHandle {
           const body = parseBody(terminalInputSchema, await readJsonBody(req));
           terminals.input(id, body.data);
           sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (method === "POST" && segments.length === 4 && segments[3] === "resize") {
+          const body = parseBody(terminalResizeSchema, await readJsonBody(req));
+          sendJson(res, 200, terminals.resize(id, body.cols, body.rows));
+          return;
+        }
+        if (method === "GET" && segments.length === 3) {
+          sendJson(res, 200, terminals.info(id));
           return;
         }
         if (method === "GET" && segments.length === 4 && segments[3] === "output") {

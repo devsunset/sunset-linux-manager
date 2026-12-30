@@ -110,12 +110,10 @@ ensure_env() {
   if [ -f "$ENV_FILE" ]; then
     log "기존 .env를 재사용합니다(비밀값과 관리자 계정 유지)."
     local key
-    for key in AGENT_TOKEN; do
-      if [ -z "$(read_env "$key")" ]; then
-        echo "$key=$(random_secret 32)" >> "$ENV_FILE"
-        log ".env에 $key를 새로 생성했습니다."
-      fi
-    done
+    if [ -z "$(read_env AGENT_TOKEN)" ]; then
+      echo "AGENT_TOKEN=$(random_secret 32)" >> "$ENV_FILE"
+      log ".env에 AGENT_TOKEN을 새로 생성했습니다."
+    fi
     local pair
     for pair in "CONSOLE_PORT=3300" "ADMIN_USERNAME=admin" "ADMIN_PASSWORD=admin1234!" \
                 "SEED_DEMO=true" "AGENT_MODE=mock" "SESSION_HOURS=12"; do
@@ -145,6 +143,7 @@ wait_health() {
   port="$(read_env CONSOLE_PORT)"; port="${port:-3300}"
   log "헬스 체크를 기다립니다: http://127.0.0.1:$port/api/health"
   for i in $(seq 1 60); do
+    : "$i"
     if command -v curl >/dev/null 2>&1; then
       curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1 && return 0
     elif command -v wget >/dev/null 2>&1; then

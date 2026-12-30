@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { WebSocket } from "ws";
 import { buildApp, type BuiltApp } from "../src/app.js";
 import { checkRootPolicy, type ServerConfig } from "../src/config.js";
 import { resolveInScope } from "../src/files.js";
@@ -13,6 +14,7 @@ const AGENT_TOKEN = "server-test-token";
 let workDir = "";
 let built: BuiltApp;
 let agentProcess: ChildProcess | undefined;
+let agentPort = 0;
 const cookies: Record<string, string> = {};
 
 async function freePort(): Promise<number> {
@@ -82,7 +84,7 @@ function authed(username: string): { cookie: string } {
 
 beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), "slm-server-test-"));
-  const agentPort = await freePort();
+  agentPort = await freePort();
   const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
   const tsxBin = join(repoRoot, "node_modules", ".bin", "tsx");
   agentProcess = spawn(tsxBin, [join(repoRoot, "apps/agent/src/index.ts")], {
@@ -579,6 +581,277 @@ describe("터미널 프록시", () => {
       headers: authed("admin"),
       payload: { terminalEnabled: true },
     });
+  });
+});
+
+describe("터미널 WebSocket", () => {
+  interface WsMessage {
+    type: string;
+    data?: string;
+    username?: string;
+    cwd?: string;
+    code?: number | null;
+    message?: string;
+  }
+
+  function collect(socket: WebSocket) {
+    const messages: WsMessage[] = [];
+    let closeCode: number | null = null;
+    socket.on("message", (raw: Buffer) => {
+      messages.push(JSON.parse(raw.toString()) as WsMessage);
+    });
+    socket.on("close", (code: number) => {
+      closeCode = code;
+    });
+    const outputText = (): string =>
+      messages
+        .filter((m) => m.type === "output")
+        .map((m) => m.data ?? "")
+        .join("");
+    async function waitFor(pred: (msgs: WsMessage[]) => boolean, label: string): Promise<void> {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        if (pred(messages)) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`WS 대기 시간 초과: ${label}, 받은 메시지=${JSON.stringify(messages)}`);
+    }
+    return { messages, outputText, waitFor, closeCode: () => closeCode };
+  }
+
+  async function createSession(
+    user: string,
+    payload: Record<string, unknown> = {},
+  ): Promise<{ id: string; username: string; cwd: string }> {
+    const res = await built.app.inject({
+      method: "POST",
+      url: "/api/terminal/sessions",
+      headers: authed(user),
+      payload,
+    });
+    expect(res.statusCode, `create terminal ${user}`).toBe(201);
+    return res.json() as { id: string; username: string; cwd: string };
+  }
+
+  it("WS echo 왕복 + ready/ping/resize/cwd 연동", async () => {
+    const health = await built.app.inject({ method: "GET", url: "/api/health" });
+    const isPty = health.json().agent.pty === true;
+    const session = await createSession("operator", { cwd: "term-cwd/sub", cols: 100, rows: 30 });
+    expect(session).toMatchObject({ username: "operator1", cwd: "term-cwd/sub" });
+    const socket = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+      headers: authed("operator"),
+    });
+    const ws = collect(socket);
+    try {
+      await ws.waitFor((m) => m.some((x) => x.type === "ready"), "ready");
+      expect(ws.messages.find((m) => m.type === "ready")).toMatchObject({
+        username: "operator1",
+        cwd: "term-cwd/sub",
+      });
+      socket.send(JSON.stringify({ type: "ping" }));
+      await ws.waitFor((m) => m.some((x) => x.type === "pong"), "pong");
+      socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 40 }));
+      socket.send(
+        JSON.stringify({ type: "input", data: "echo ws-hello-$((6*7)); pwd; stty size\n" }),
+      );
+      await ws.waitFor(() => ws.outputText().includes("ws-hello-42"), "echo");
+      await ws.waitFor(() => ws.outputText().includes("term-cwd/sub"), "pwd cwd");
+      if (isPty) {
+        await ws.waitFor(() => ws.outputText().includes("40 120"), "stty size after resize");
+      }
+    } finally {
+      socket.close();
+      await built.app.inject({
+        method: "DELETE",
+        url: `/api/terminal/sessions/${session.id}`,
+        headers: authed("operator"),
+      });
+    }
+    // 감사 로그에 terminal.open + cwd 기록
+    const audit = await built.app.inject({
+      method: "GET",
+      url: "/api/audit?q=terminal.open",
+      headers: authed("admin"),
+    });
+    const details = (audit.json().items as Array<{ detail: string }>).map((i) => i.detail);
+    expect(details.some((d) => d.includes("cwd=term-cwd/sub"))).toBe(true);
+  });
+
+  it("cwd 탈출 생성 거부", async () => {
+    const res = await built.app.inject({
+      method: "POST",
+      url: "/api/terminal/sessions",
+      headers: authed("operator"),
+      payload: { cwd: "../viewer" },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("타인 세션 WS 차단, 권한 없는 계정/미인증 WS 차단", async () => {
+    const session = await createSession("operator");
+    try {
+      // 타인(admin이라도 소유자가 아니면) 차단
+      const foreign = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+        headers: authed("admin"),
+      });
+      const foreignWs = collect(foreign);
+      await foreignWs.waitFor((m) => m.some((x) => x.type === "error"), "foreign error");
+      expect(foreignWs.messages.some((m) => m.type === "ready")).toBe(false);
+      foreign.close();
+
+      // 권한 없는 viewer: 핸드셰이크 거부 또는 error 후 종료, ready는 없어야 한다.
+      let viewerReady = false;
+      try {
+        const viewer = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+          headers: authed("viewer"),
+        });
+        const viewerWs = collect(viewer);
+        await new Promise((r) => setTimeout(r, 500));
+        viewerReady = viewerWs.messages.some((m) => m.type === "ready");
+        viewer.close();
+      } catch {
+        viewerReady = false;
+      }
+      expect(viewerReady).toBe(false);
+
+      // 미인증
+      let anonReady = false;
+      try {
+        const anon = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`);
+        const anonWs = collect(anon);
+        await new Promise((r) => setTimeout(r, 500));
+        anonReady = anonWs.messages.some((m) => m.type === "ready");
+        anon.close();
+      } catch {
+        anonReady = false;
+      }
+      expect(anonReady).toBe(false);
+
+      // 교차 출처 Origin은 핸드셰이크에서 거부된다(CSWSH 차단).
+      await expect(
+        built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+          headers: { ...authed("operator"), origin: "https://evil.example" },
+        }),
+      ).rejects.toThrow(/403/);
+    } finally {
+      await built.app.inject({
+        method: "DELETE",
+        url: `/api/terminal/sessions/${session.id}`,
+        headers: authed("operator"),
+      });
+    }
+  });
+
+  it("WS 종료 후 세션 유지 + 재연결 시 출력 재생, exit 통지", async () => {
+    const session = await createSession("operator");
+    const first = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+      headers: authed("operator"),
+    });
+    const firstWs = collect(first);
+    await firstWs.waitFor((m) => m.some((x) => x.type === "ready"), "first ready");
+    first.send(JSON.stringify({ type: "input", data: "echo before-disconnect-$((1+1))\n" }));
+    await firstWs.waitFor(() => firstWs.outputText().includes("before-disconnect-2"), "echo1");
+    first.close();
+    await new Promise((r) => setTimeout(r, 300));
+
+    // WS가 끊겨도 세션은 살아 있다.
+    const poll = await built.app.inject({
+      method: "GET",
+      url: `/api/terminal/sessions/${session.id}/output?since=0`,
+      headers: authed("operator"),
+    });
+    expect(poll.json().alive).toBe(true);
+
+    const second = await built.app.injectWS(`/api/terminal/sessions/${session.id}/ws`, {
+      headers: authed("operator"),
+    });
+    const secondWs = collect(second);
+    try {
+      await secondWs.waitFor((m) => m.some((x) => x.type === "ready"), "second ready");
+      // 재연결 시 이전 출력이 재생된다.
+      await secondWs.waitFor(
+        () => secondWs.outputText().includes("before-disconnect-2"),
+        "replay",
+      );
+      second.send(JSON.stringify({ type: "input", data: "exit 3\n" }));
+      await secondWs.waitFor((m) => m.some((x) => x.type === "exit"), "exit");
+      expect(secondWs.messages.find((m) => m.type === "exit")?.code).toBe(3);
+    } finally {
+      second.close();
+      await built.app.inject({
+        method: "DELETE",
+        url: `/api/terminal/sessions/${session.id}`,
+        headers: authed("operator"),
+      });
+    }
+  });
+
+  it("DELETE 시 열린 WS에 exit 통지, 멀티 세션 5개 허용", async () => {
+    const sessions: Array<{ id: string }> = [];
+    for (let i = 0; i < 5; i++) sessions.push(await createSession("operator"));
+    expect(new Set(sessions.map((s) => s.id)).size).toBe(5);
+    const socket = await built.app.injectWS(`/api/terminal/sessions/${sessions[0].id}/ws`, {
+      headers: authed("operator"),
+    });
+    const ws = collect(socket);
+    await ws.waitFor((m) => m.some((x) => x.type === "ready"), "ready");
+    await built.app.inject({
+      method: "DELETE",
+      url: `/api/terminal/sessions/${sessions[0].id}`,
+      headers: authed("operator"),
+    });
+    await ws.waitFor((m) => m.some((x) => x.type === "exit"), "exit on delete");
+    socket.close();
+    for (const s of sessions.slice(1)) {
+      await built.app.inject({
+        method: "DELETE",
+        url: `/api/terminal/sessions/${s.id}`,
+        headers: authed("operator"),
+      });
+    }
+  });
+
+  it("실제 TCP WebSocket 업그레이드 왕복", async () => {
+    const isolated = await buildApp(makeConfig({ agentTcpUrl: `http://127.0.0.1:${agentPort}` }));
+    try {
+      const loginRes = await isolated.app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        payload: { username: "operator", password: "operator1234!" },
+      });
+      const setCookie = loginRes.headers["set-cookie"];
+      const cookie = (Array.isArray(setCookie) ? setCookie[0] : String(setCookie)).split(";")[0];
+      const created = await isolated.app.inject({
+        method: "POST",
+        url: "/api/terminal/sessions",
+        headers: { cookie },
+        payload: {},
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().id as string;
+      await isolated.app.listen({ port: 0, host: "127.0.0.1" });
+      const address = isolated.app.server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const { default: WsClient } = await import("ws");
+      const client = new WsClient(`ws://127.0.0.1:${port}/api/terminal/sessions/${id}/ws`, {
+        headers: { cookie },
+      });
+      const ws = collect(client);
+      await new Promise<void>((resolvePromise, reject) => {
+        client.once("open", () => resolvePromise());
+        client.once("error", reject);
+      });
+      await ws.waitFor((m) => m.some((x) => x.type === "ready"), "tcp ready");
+      client.send(JSON.stringify({ type: "input", data: "echo tcp-ws-$((2+3))\n" }));
+      await ws.waitFor(() => ws.outputText().includes("tcp-ws-5"), "tcp echo");
+      client.close();
+      await isolated.app.inject({
+        method: "DELETE",
+        url: `/api/terminal/sessions/${id}`,
+        headers: { cookie },
+      });
+    } finally {
+      await isolated.close();
+    }
   });
 });
 

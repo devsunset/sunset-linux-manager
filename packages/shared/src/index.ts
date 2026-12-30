@@ -171,3 +171,50 @@ export interface ApiErrorBody {
   error: string;
   code: string;
 }
+
+/**
+ * 웹 터미널 계약 (콘솔 내장 xterm.js <-> 서버 WebSocket <-> 에이전트 PTY).
+ * cwd는 파일 범위 기준 상대경로("" = 범위 루트)이며, 서버가 jail 검증 후
+ * 에이전트가 사용자 홈(mock은 AGENT_TERMINAL_CWD) 기준 하위 경로로 매핑한다.
+ */
+export interface TerminalSessionInfo {
+  id: string;
+  username: string;
+  /** 범위 기준 상대경로. ""는 루트. */
+  cwd: string;
+}
+
+export type TerminalClientMessage =
+  | { type: "input"; data: string }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "ping" };
+
+export type TerminalServerMessage =
+  | { type: "ready"; username: string; cwd: string }
+  | { type: "output"; data: string }
+  | { type: "exit"; code: number | null }
+  | { type: "error"; message: string }
+  | { type: "pong" };
+
+export const TERMINAL_DEFAULT_COLS = 80;
+export const TERMINAL_DEFAULT_ROWS = 24;
+export const TERMINAL_MIN_COLS = 2;
+export const TERMINAL_MAX_COLS = 500;
+export const TERMINAL_MIN_ROWS = 1;
+export const TERMINAL_MAX_ROWS = 200;
+
+/** cols/rows를 안전한 범위로 clamp한다. 숫자가 아니면 기본값. */
+export function clampTerminalSize(
+  cols: unknown,
+  rows: unknown,
+): { cols: number; rows: number } {
+  const clamp = (value: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof value === "number" ? Math.floor(value) : Number.NaN;
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    cols: clamp(cols, TERMINAL_DEFAULT_COLS, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS),
+    rows: clamp(rows, TERMINAL_DEFAULT_ROWS, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS),
+  };
+}

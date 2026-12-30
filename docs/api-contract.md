@@ -40,12 +40,18 @@
 - `GET /api/linux-groups` → `{items:[{name,gid,members[]}]}` / `POST /api/linux-groups` `{name}` / `DELETE /api/linux-groups/:name`
 - `POST /api/linux-groups/:name/members` `{username}` / `DELETE /api/linux-groups/:name/members/:username`
 
-## 터미널 (에이전트 세션 프록시, 폴링)
+## 터미널 (콘솔 내장 xterm.js + WebSocket, 팝업/iframe/별도 포트 없음)
 
-- `POST /api/terminal/sessions` → `{id,username}` (본인 linuxUsername, 없으면 400)
-- `POST /api/terminal/sessions/:id/input` `{data}` → `{ok:true}`
-- `GET /api/terminal/sessions/:id/output?since=0` → `{data,next,alive}`
-- `DELETE /api/terminal/sessions/:id` → `{ok:true}`
+- `POST /api/terminal/sessions` `{cwd?,cols?,rows?}` → `{id,username,cwd}`
+  (본인 linuxUsername으로만, 없으면 400. cwd는 파일 범위 기준 상대경로로
+  파일 매니저의 '여기서 터미널 열기' 연동에 쓰입니다)
+- `WS /api/terminal/sessions/:id/ws` 쿠키 인증 + 소유자만.
+  보냄 `{type:"input",data}` / `{type:"resize",cols,rows}` / `{type:"ping"}`,
+  받음 `{type:"ready",username,cwd}` / `{type:"output",data}` /
+  `{type:"exit",code}` / `{type:"error",message}` / `{type:"pong"}`
+- `DELETE /api/terminal/sessions/:id` → `{ok:true}` (종료 + 감사 로그)
+- 멀티 세션 탭, 창 크기 자동 조정, 복사/붙여넣기, 제품 내 전체화면,
+  재연결, 스킨 연동 테마를 콘솔이 제공합니다.
 
 ## 감사/설정
 

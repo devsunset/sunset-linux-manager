@@ -12,6 +12,10 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "root 권한이 필요합니다: sudo $0" >&2; exit 1
 fi
 command -v node >/dev/null 2>&1 || { echo "Node.js 24 이상이 필요합니다." >&2; exit 1; }
+# node-pty(실제 PTY) 빌드에는 python3/make/g++가 필요합니다. 없으면 파이프 폴백으로 동작합니다.
+for tool in python3 make g++; do
+  command -v "$tool" >/dev/null 2>&1 || echo "[install-agent] 주의: $tool 없음 - 터미널이 PTY 없이 폴백으로 동작합니다. (예: apt install python3 make g++)" >&2
+done
 
 getent group sunset-manager >/dev/null 2>&1 || groupadd --system sunset-manager
 id sunset-manager >/dev/null 2>&1 || useradd --system --gid sunset-manager \

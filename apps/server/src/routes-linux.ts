@@ -9,8 +9,7 @@ import {
 } from "@sunset-linux/shared";
 import { requirePerm } from "./auth.js";
 import { auditLog, paginate, parseBody, parsePagination, type AppContext } from "./context.js";
-import type { AccountRow } from "./db.js";
-import { ApiError, badRequest, forbidden, notFound } from "./errors.js";
+import { badRequest } from "./errors.js";
 
 const nameRef = z.string().regex(LINUX_NAME_PATTERN, "이름 형식이 올바르지 않습니다.");
 
@@ -30,7 +29,6 @@ const passwordSchema = z.object({
 });
 const createGroupSchema = z.object({ name: z.string() });
 const memberSchema = z.object({ username: nameRef });
-const terminalInputSchema = z.object({ data: z.string().max(64 * 1024) });
 
 function assertCreatableName(name: string): void {
   const problem = validateLinuxName(name);
@@ -172,76 +170,6 @@ export function registerLinuxRoutes(app: FastifyInstance, ctx: AppContext): void
         `/groups/${encodeURIComponent(name)}/members/${encodeURIComponent(username)}`,
       );
       auditLog(ctx, req, "linux_groups.member_remove", name, `username=${username}`);
-      return result;
-    },
-  );
-
-  // ---- 터미널 (에이전트 세션 프록시, 폴링) ----
-  app.post("/api/terminal/sessions", { preHandler: requirePerm(ctx, "terminal.use") }, async (req, reply) => {
-    const account = req.account as AccountRow;
-    if (ctx.db.getSetting("terminalEnabled") === "0") {
-      throw forbidden("웹 터미널이 설정에서 비활성화되어 있습니다.");
-    }
-    if (!account.linux_username) {
-      throw badRequest("연결된 리눅스 계정이 없어 터미널을 열 수 없습니다. 관리자에게 문의하세요.");
-    }
-    const result = await ctx.agent.call<{ id: string; username: string }>(
-      "POST",
-      "/terminal/sessions",
-      { username: account.linux_username },
-    );
-    ctx.terminalOwners.set(result.id, account.id);
-    auditLog(ctx, req, "terminal.open", account.linux_username);
-    reply.status(201);
-    return result;
-  });
-
-  const assertSessionOwner = (req: { account?: AccountRow; params: unknown }): string => {
-    const { id } = req.params as { id: string };
-    const owner = ctx.terminalOwners.get(id);
-    if (owner === undefined || owner !== req.account?.id) {
-      throw notFound("터미널 세션을 찾을 수 없습니다.");
-    }
-    return id;
-  };
-
-  app.post(
-    "/api/terminal/sessions/:id/input",
-    { preHandler: requirePerm(ctx, "terminal.use") },
-    async (req) => {
-      const id = assertSessionOwner(req);
-      const body = parseBody(terminalInputSchema, req.body);
-      return ctx.agent.call("POST", `/terminal/sessions/${encodeURIComponent(id)}/input`, body);
-    },
-  );
-
-  app.get(
-    "/api/terminal/sessions/:id/output",
-    { preHandler: requirePerm(ctx, "terminal.use") },
-    async (req) => {
-      const id = assertSessionOwner(req);
-      const since = String((req.query as Record<string, unknown>).since ?? "0");
-      return ctx.agent.call(
-        "GET",
-        `/terminal/sessions/${encodeURIComponent(id)}/output?since=${encodeURIComponent(since)}`,
-      );
-    },
-  );
-
-  app.delete(
-    "/api/terminal/sessions/:id",
-    { preHandler: requirePerm(ctx, "terminal.use") },
-    async (req) => {
-      const id = assertSessionOwner(req);
-      const result = await ctx.agent.call(
-        "DELETE",
-        `/terminal/sessions/${encodeURIComponent(id)}`,
-      ).catch((err: unknown) => {
-        if (err instanceof ApiError && err.code === "AGENT_UNAVAILABLE") throw err;
-        return { ok: true };
-      });
-      ctx.terminalOwners.delete(id);
-      auditLog(ctx, req, "terminal.close", req.account?.linux_username ?? "");
       return result;
     },
   );

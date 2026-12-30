@@ -10,6 +10,7 @@ export type Skin = "dark" | "light" | "sunset";
 
 export interface AppCtx {
   lang: Lang;
+  skin: Skin;
   t: (key: MsgKey, params?: Record<string, string | number>) => string;
   user: ConsoleUser;
   can: (perm: string) => boolean;

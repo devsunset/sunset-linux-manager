@@ -3,6 +3,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyCookie from "@fastify/cookie";
 import fastifyMultipart from "@fastify/multipart";
+import fastifyWebsocket from "@fastify/websocket";
 import { AgentClient } from "./agent-client.js";
 import type { ServerConfig } from "./config.js";
 import type { AppContext } from "./context.js";
@@ -13,6 +14,7 @@ import { registerAdminRoutes } from "./routes-admin.js";
 import { registerAuthRoutes } from "./routes-auth.js";
 import { registerFileRoutes } from "./routes-files.js";
 import { registerLinuxRoutes } from "./routes-linux.js";
+import { registerTerminalRoutes } from "./routes-terminal.js";
 import { seedFiles } from "./seed-files.js";
 
 export interface BuiltApp {
@@ -34,7 +36,7 @@ export async function buildApp(config: ServerConfig): Promise<BuiltApp> {
       tcpUrl: config.agentTcpUrl,
       token: config.agentToken,
     }),
-    terminalOwners: new Map(),
+    terminalSessions: new Map(),
   };
 
   const app = Fastify({
@@ -50,6 +52,10 @@ export async function buildApp(config: ServerConfig): Promise<BuiltApp> {
   await app.register(fastifyCookie);
   await app.register(fastifyMultipart, {
     limits: { fileSize: 100 * 1024 * 1024, files: 1 },
+  });
+  // 콘솔 내장 터미널용 WebSocket (같은 포트/제품 안에서만 동작한다).
+  await app.register(fastifyWebsocket, {
+    options: { maxPayload: 128 * 1024 },
   });
 
   app.setErrorHandler((err, req, reply) => {
@@ -72,12 +78,16 @@ export async function buildApp(config: ServerConfig): Promise<BuiltApp> {
 
   app.get("/api/health", async () => {
     const health = await ctx.agent.health();
-    return { ok: true, agent: { mode: health?.mode ?? "unknown", ok: health?.ok ?? false } };
+    return {
+      ok: true,
+      agent: { mode: health?.mode ?? "unknown", ok: health?.ok ?? false, pty: health?.pty ?? false },
+    };
   });
 
   registerAuthRoutes(app, ctx);
   registerFileRoutes(app, ctx);
   registerLinuxRoutes(app, ctx);
+  registerTerminalRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
 
   // 정적 콘솔 서빙: apps/console/dist가 있으면 SPA fallback, 없으면 안내 JSON.

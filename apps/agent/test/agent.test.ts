@@ -185,6 +185,88 @@ describe("터미널 세션", () => {
     expect((await call("DELETE", `/terminal/sessions/${id}`)).status).toBe(200);
   });
 
+
+  async function waitOutput(id: string, needle: string): Promise<string> {
+    let output = "";
+    let next = 0;
+    for (let attempt = 0; attempt < 60 && !output.includes(needle); attempt++) {
+      const res = await call("GET", `/terminal/sessions/${id}/output?since=${next}`);
+      output += String(res.json.data ?? "");
+      next = Number(res.json.next ?? next);
+      if (!output.includes(needle)) await new Promise((r) => setTimeout(r, 100));
+    }
+    return output;
+  }
+
+  it("cwd/cols/rows 지정 생성 + resize 반영 + pwd 연동", async () => {
+    const created = await call("POST", "/terminal/sessions", {
+      username: "demo",
+      cwd: "작업폴더/하위",
+      cols: 100,
+      rows: 30,
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.username).toBe("demo");
+    expect(created.json.cwd).toBe("작업폴더/하위");
+    const id = created.json.id as string;
+    try {
+      const info = await call("GET", `/terminal/sessions/${id}`);
+      expect(info.json).toMatchObject({ cwd: "작업폴더/하위", cols: 100, rows: 30, alive: true });
+      const isPty = info.json.pty === true;
+      // PTY면 실제 터미널 크기, 폴백이면 크기 기록만 검증한다.
+      const resized = await call("POST", `/terminal/sessions/${id}/resize`, { cols: 120, rows: 40 });
+      expect(resized.status).toBe(200);
+      expect(resized.json).toEqual({ cols: 120, rows: 40 });
+      await call("POST", `/terminal/sessions/${id}/input`, { data: "pwd; stty size\n" });
+      const output = await waitOutput(id, "작업폴더/하위");
+      expect(output).toContain("terminal-home");
+      expect(output).toContain("작업폴더/하위");
+      if (isPty) {
+        expect(await waitOutput(id, "40 120")).toContain("40 120");
+      }
+    } finally {
+      await call("DELETE", `/terminal/sessions/${id}`);
+    }
+  });
+
+  it("cwd 탈출/절대경로 거부", async () => {
+    for (const cwd of ["../outside", "a/../../outside", "/etc", "..\\outside"]) {
+      const res = await call("POST", "/terminal/sessions", { username: "demo", cwd });
+      expect(res.status, cwd).toBe(400);
+    }
+  });
+
+  it("멀티 세션: 계정당 5개 동시 허용", async () => {
+    const ids: string[] = [];
+    try {
+      for (let i = 0; i < 5; i++) {
+        const created = await call("POST", "/terminal/sessions", { username: "operator1" });
+        expect(created.status).toBe(201);
+        ids.push(created.json.id as string);
+      }
+      expect(new Set(ids).size).toBe(5);
+    } finally {
+      for (const id of ids) await call("DELETE", `/terminal/sessions/${id}`);
+    }
+  });
+
+  it("exit 입력 시 종료 코드 기록", async () => {
+    const created = await call("POST", "/terminal/sessions", { username: "demo" });
+    const id = created.json.id as string;
+    await call("POST", `/terminal/sessions/${id}/input`, { data: "exit 7\n" });
+    let alive = true;
+    let exitCode: unknown = null;
+    for (let attempt = 0; attempt < 60 && alive; attempt++) {
+      const res = await call("GET", `/terminal/sessions/${id}/output?since=0`);
+      alive = res.json.alive === true;
+      exitCode = res.json.exitCode;
+      if (alive) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(alive).toBe(false);
+    expect(exitCode).toBe(7);
+    await call("DELETE", `/terminal/sessions/${id}`);
+  });
+
   it("없는 사용자 터미널 거부", async () => {
     const res = await call("POST", "/terminal/sessions", { username: "ghostuser" });
     expect(res.status).toBe(404);

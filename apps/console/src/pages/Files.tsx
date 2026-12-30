@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronRight, Copy, Download, Eye,
   File as FileIcon, FileImage, FileText, Folder, FolderPlus, Home, LayoutGrid,
-  List, MoreVertical, Move, Pencil, RefreshCw, Search, Share2, Trash2, Upload,
+  List, MoreVertical, Move, Pencil, RefreshCw, Search, Share2, TerminalSquare, Trash2, Upload,
 } from "lucide-react";
 import { del, errMsg, fmtBytes, fmtDate, get, post, put, qs, uploadFile } from "../api";
 import type { FileItem, FileList as FileListData, ShareItem } from "../types";
@@ -33,6 +33,7 @@ export default function Files() {
   const { t, lang, toast, confirm, can } = useApp();
   const canWrite = can("files.write");
   const canShare = can("files.share");
+  const canTerminal = can("terminal.use");
 
   const [path, setPath] = useState("");
   const [q, setQ] = useState("");
@@ -196,6 +197,14 @@ export default function Files() {
                 onChange={(e) => { if (e.target.files) void doUpload(e.target.files); e.target.value = ""; }}
               />
             </>
+          )}
+          {canTerminal && (
+            <button
+              className="btn"
+              onClick={() => { window.location.hash = `#/terminal?cwd=${encodeURIComponent(path)}`; }}
+            >
+              <TerminalSquare size={15} /> {t("openTerminalHere")}
+            </button>
           )}
           <button className="btn" onClick={() => void load()} disabled={loading}>
             <RefreshCw size={15} className={loading ? "spin" : ""} /> {t("refresh")}
