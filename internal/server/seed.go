@@ -12,7 +12,7 @@ var seedFileContents = map[string]string{
 	"admin/readme.txt":               "관리자 파일 공간입니다.\n\n- 문서/ 폴더에 운영 메모를 모아 두었습니다.\n- 설정-예시/ 폴더에는 서버 설정 예시가 있습니다.\n- 사진/ 폴더는 이미지 미리보기 확인용입니다.\n\n관리자 계정은 operator/viewer 폴더까지 전체를 볼 수 있습니다.\n",
 	"admin/문서/운영-메모.txt":             "운영 메모 (예시)\n\n1. 매주 월요일 백업 상태 확인\n2. 신규 입사자 계정은 리눅스 사용자 메뉴에서 만들고 그룹에 배정\n3. 퇴사자 계정은 먼저 잠금(locked) 후 30일 뒤 삭제\n4. 공유 링크는 만료 기간과 비밀번호를 꼭 설정할 것\n\n이 파일은 파일 편집기에서 바로 수정할 수 있습니다.\n",
 	"admin/문서/점검-체크리스트.md":           "# 월간 점검 체크리스트\n\n- [ ] 디스크 사용량 확인 (대시보드)\n- [ ] 감사 로그에서 실패한 로그인 확인\n- [ ] 만료된 공유 링크 정리\n- [ ] 잠긴 계정 목록 검토\n- [ ] 에이전트 모드(host/mock) 확인\n",
-	"admin/설정-예시/config.xml.example": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- 실제 설정은 설치 폴더의 config.xml을 고치고 재기동하세요. 비밀값은 넣지 마세요. -->\n<configuration version=\"1\">\n  <server>\n    <host>127.0.0.1</host>\n    <port>8282</port>\n    <sessionHours>12</sessionHours>\n  </server>\n</configuration>\n",
+	"admin/설정-예시/config.xml.example": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- 실제 설정은 설치 폴더의 config.xml을 고치고 재기동하세요. 비밀값은 넣지 마세요. -->\n<configuration version=\"1\">\n  <server>\n    <host>0.0.0.0</host>\n    <port>8282</port>\n    <sessionHours>12</sessionHours>\n  </server>\n</configuration>\n",
 	"admin/사진/설명.txt":                "사진 폴더입니다.\n\n이미지 파일(png/jpg/gif/webp)을 올리면 파일 목록에서 미리보기를 볼 수 있습니다.\n",
 	"operator/readme.txt":            "운영자 파일 공간입니다.\n\n파일 업로드·편집·공유 링크 만들기가 가능합니다.\n리눅스 사용자/그룹은 조회만 할 수 있고, 변경은 관리자만 가능합니다.\n웹 터미널은 본인 리눅스 계정(operator1)으로 열립니다.\n",
 	"operator/문서/작업-일지.txt":          "작업 일지 (예시)\n\n2026-12-30  파일 공간 초기 구성 확인\n2026-12-30  공유 링크 만료/비밀번호 동작 확인\n\n날짜와 작업 내용을 한 줄씩 기록해 보세요.\n",

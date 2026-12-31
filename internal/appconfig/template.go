@@ -31,6 +31,10 @@ func DefaultXML(opts InitOptions) string {
 		mode = "mock"
 	}
 	demo := strconv.FormatBool(opts.Demo)
+	host := "0.0.0.0"
+	if opts.Demo {
+		host = "127.0.0.1" // 데모는 loopback 전용
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!--
   SUNSET Linux Manager 설정 파일입니다.
@@ -42,8 +46,8 @@ func DefaultXML(opts InitOptions) string {
 -->
 <configuration version="1">
   <server>
-    <!-- 바인딩 주소. 기본 127.0.0.1(loopback 전용). 외부 공개는 TLS 리버스 프록시 뒤에서만 하세요. -->
-    <host>127.0.0.1</host>
+    <!-- 바인딩 주소. 기본 0.0.0.0(외부 접속 가능). 방화벽에서 접속 허용 IP를 제한하세요. 서버 안에서만 쓰려면 127.0.0.1로 바꾸세요. -->
+    <host>%s</host>
     <!-- 접속 포트. 기본 8282. 바꾸면 재기동 후 새 포트로 접속합니다. -->
     <port>%d</port>
     <!-- 서버 데이터(DB 등) 폴더. 기본 data/server -->
@@ -138,7 +142,7 @@ func DefaultXML(opts InitOptions) string {
     <agentEnvFile>config/agent.env</agentEnvFile>
   </secrets>
 </configuration>
-`, port, demo, demo, mode)
+`, host, port, demo, demo, mode)
 }
 
 // InitFile은 config.xml이 없을 때만 만든다. 만들었으면 true를 돌려준다.

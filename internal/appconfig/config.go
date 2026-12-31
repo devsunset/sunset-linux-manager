@@ -76,7 +76,7 @@ func Defaults(dir string) *Config {
 	}
 	return &Config{
 		Dir:                dir,
-		ServerHost:         "127.0.0.1",
+		ServerHost:         "0.0.0.0",
 		ServerPort:         DefaultPort,
 		DataDir:            filepath.Join(dir, "data", "server"),
 		FilesRoot:          filepath.Join(dir, "data", "server", "files"),
@@ -590,6 +590,14 @@ func (cfg *Config) ApplyEnv(lookup func(string) (string, bool)) error {
 	}
 	boolean("DEMO_MODE", &cfg.DemoMode)
 	boolean("DEMO_CONTAINER_BIND", &cfg.DemoContainerBind)
+	// 데모 모드는 loopback 전용입니다. SERVER_HOST를 명시하지 않았으면
+	// 기본 외부 바인딩(0.0.0.0)을 loopback으로 낮춥니다. 명시한
+	// 외부 바인딩은 서버 기동 검사에서 거부됩니다.
+	if cfg.DemoMode && cfg.ServerHost == "0.0.0.0" {
+		if _, ok := get("SERVER_HOST"); !ok {
+			cfg.ServerHost = "127.0.0.1"
+		}
+	}
 	integer("BCRYPT_ROUNDS", &cfg.BcryptRounds, 4, 15)
 	boolean("COOKIE_SECURE", &cfg.CookieSecure)
 	boolean("TRUST_PROXY", &cfg.TrustProxy)

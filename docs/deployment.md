@@ -120,7 +120,8 @@ sudo scripts/host-install.sh --from-source   # 빌드+호스트 설치를 한 �
 - `start.sh`·`stop.sh`·`restart.sh`·`status.sh` 생성
   (systemd 모드에서는 systemctl에 위임)
 
-서버는 기본 `127.0.0.1:8282`으로만 열립니다. 접속 후 완료 안내에
+서버는 기본 `0.0.0.0:8282`으로 열려 외부에서 접속할 수 있습니다.
+방화벽에서 접속 허용 IP를 제한하세요. 접속 후 완료 안내에
 한 번만 표시된 관리자 비밀번호로 로그인하고 즉시 변경하세요.
 외부 공개 시 nginx 등 앞단에서 TLS를 종료하고 8282 포트는 프록시에서만
 닿게 하세요.
@@ -253,7 +254,7 @@ kubectl apply -k deploy/kubernetes/
 
 | 항목 | 기본값 | 설명 |
 |---|---|---|
-| server.host | 127.0.0.1 | 바인딩 주소. 외부 공개 시 TLS 프록시 필수, 데모는 loopback만 |
+| server.host | 0.0.0.0 | 바인딩 주소. 기본 외부 접속 가능(방화벽 IP 제한 권장), 데모는 loopback만 |
 | server.port | 8282 | 접속 포트 |
 | server.dataDirectory | data/server | DB·상태 디렉터리 |
 | server.filesRoot | data/server/files | 파일 범위 루트 |

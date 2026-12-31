@@ -56,7 +56,7 @@ case "$action" in
       cat > "$config" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration version="1">
-  <server><host>127.0.0.1</host><port>$port</port><adminUsername>admin</adminUsername><seedDemo>$demo</seedDemo><demoMode>$demo</demoMode></server>
+  <server><host>0.0.0.0</host><port>$port</port><adminUsername>admin</adminUsername><seedDemo>$demo</seedDemo><demoMode>$demo</demoMode></server>
   <ui><siteName>SUNSET Linux Manager</siteName><terminalEnabled>true</terminalEnabled></ui>
   <logging><directory>logs</directory><serverFile>server.log</serverFile><agentFile>agent.log</agentFile></logging>
   <agent><mode>$mode</mode><socketPath>run/agent.sock</socketPath><terminalWorkingDirectory></terminalWorkingDirectory></agent>

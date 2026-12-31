@@ -60,7 +60,7 @@ func TestConfigParsing(t *testing.T) {
 		t.Fatalf("SEED_DEMO=false: %+v %v", cfg, err)
 	}
 	cfg, err = loadConfig(envFrom(withSeed("")))
-	if err != nil || cfg.seedDemo || cfg.host != "127.0.0.1" {
+	if err != nil || cfg.seedDemo || cfg.host != "0.0.0.0" {
 		t.Fatalf("기본값: %+v %v", cfg, err)
 	}
 	cfg, err = loadConfig(envFrom(withSeed("true")))

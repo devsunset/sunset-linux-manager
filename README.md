@@ -131,7 +131,11 @@ cd sunset-linux-manager
 scripts/build.sh                    # dist/ 에 바이너리+SHA256SUMS 생성
 ```
 
-두 방법 모두 접속은 <http://localhost:8282> (loopback 전용 바인딩),
+두 방법 모두 기본 바인딩은 `0.0.0.0`이라 외부에서
+`http://<서버 IP 또는 도메인>:8282`로 접속할 수 있습니다(서버 안에서는
+<http://localhost:8282>). 외부에 열리는 만큼 방화벽에서 접속 허용 IP를
+제한하세요. 서버 안에서만 쓰려면 `config.xml`의 `<host>`를
+`127.0.0.1`로 바꾸면 됩니다.
 관리자는 `admin` / 설치 완료 안내에 **한 번만 표시되는 무작위 비밀번호**입니다.
 로그인 후 즉시 변경하세요. 데모 계정은 만들지 않습니다.
 
@@ -146,7 +150,7 @@ scripts/build.sh                    # dist/ 에 바이너리+SHA256SUMS 생성
 
 ```xml
 <server>
-  <host>127.0.0.1</host>
+  <host>0.0.0.0</host>
   <port>8282</port>   <!-- 바꾸면 재기동 후 새 포트로 접속 -->
 </server>
 ```

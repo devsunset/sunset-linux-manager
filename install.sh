@@ -43,7 +43,8 @@
 #   없습니다. 생성된 비밀번호는 완료 안내에서 한 번만 표시됩니다.
 # - 포트는 config.xml의 server.port를 참조합니다(기본 8282).
 #   config.xml을 고치고 ./restart.sh 하면 반영됩니다.
-# - 로컬 실행은 loopback(127.0.0.1)에만 바인딩합니다.
+# - 기본 바인딩은 0.0.0.0(외부 접속 가능)입니다. 데모 모드만 loopback 전용입니다.
+#   외부에 여는 만큼 방화벽에서 접속 허용 IP를 제한하세요.
 # 여러 번 실행해도 안전합니다(멱등, 기존 비밀값·데이터 보존).
 set -uo pipefail
 
@@ -356,6 +357,7 @@ if ! "$BIN" config check --config "$CONFIG" >/dev/null; then
   exit 1
 fi
 PORT="$("$BIN" config get --config "$CONFIG" server.port)"
+HOST="$("$BIN" config get --config "$CONFIG" server.host 2>/dev/null || echo 0.0.0.0)"
 LOG_DIR="$("$BIN" config get --config "$CONFIG" logging.directory)"
 SERVER_LOG="$("$BIN" config get --config "$CONFIG" logging.serverFile)"
 AGENT_LOG="$("$BIN" config get --config "$CONFIG" logging.agentFile)"
@@ -363,22 +365,91 @@ LOG_DIR="${LOG_DIR:-$DIR/logs}"
 SERVER_LOG="${SERVER_LOG:-server.log}"
 AGENT_LOG="${AGENT_LOG:-agent.log}"
 
+health_ok() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null
+  else
+    return 2
+  fi
+}
+wait_health() {
+  # 헬스가 실제로 응답할 때만 성공(0). curl/wget이 없으면 2.
+  local i
+  for i in $(seq 1 30); do
+    health_ok && return 0
+    [ $? -eq 2 ] && return 2
+    sleep 1
+  done
+  return 1
+}
+access_hint() {
+  case "$HOST" in
+    0.0.0.0|"")
+      echo "접속: http://<이 서버 IP 또는 도메인>:$PORT (서버 안에서는 http://127.0.0.1:$PORT)"
+      echo "주의: 외부에 열린 상태입니다. 방화벽에서 접속 허용 IP를 제한하세요." ;;
+    127.0.0.1|localhost|::1)
+      echo "접속: http://127.0.0.1:$PORT (loopback 전용이라 외부에서는 접속할 수 없습니다."
+      echo "      외부 접속이 필요하면 config.xml의 <host>를 0.0.0.0으로 바꾸고 ./restart.sh 하세요.)" ;;
+    *) echo "접속: http://$HOST:$PORT" ;;
+  esac
+}
+
 if [ "$MODE" = "systemd" ]; then
+  # 유닛이 실제로 등록돼 있을 때만 systemd로 시작합니다. 등록이 없으면
+  # 시작했다고 거짓 보고하지 않고 재설치 방법을 안내합니다.
+  if ! command -v systemctl >/dev/null 2>&1 \
+     || ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; then
+    echo "systemd 유닛이 등록돼 있지 않아 시작할 수 없습니다." >&2
+    echo "호스트 설치를 다시 하세요: sudo ./install.sh --host" >&2
+    echo "systemd 없이 쓰려면: ./install.sh --local" >&2
+    exit 1
+  fi
   if [ "$(id -u)" -eq 0 ]; then
     systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
   else
     sudo systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
-  echo "시작했습니다(systemd). 접속: http://127.0.0.1:$PORT (설정: $CONFIG)"
+  if [ $? -ne 0 ]; then
+    echo "systemd 서비스 시작에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    exit 1
+  fi
+  wait_health; health_rc=$?
+  if [ "$health_rc" -eq 1 ]; then
+    echo "서비스는 시작했지만 헬스 응답이 없습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    exit 1
+  fi
+  echo "시작했습니다(systemd). 설정: $CONFIG"
+  access_hint
   exit 0
 fi
 
 # 로컬 모드: 에이전트(mock)+서버를 현재 계정으로 띄웁니다.
+# sudo로 실행하면 설치 폴더 소유권을 원래 사용자로 되돌리고 그 계정으로
+# 다시 실행합니다(root 소유 로그/런 폴더 때문에 못 뜨는 문제 자가 복구).
 if [ "$(id -u)" -eq 0 ]; then
-  echo "로컬 모드는 root로 실행하지 않습니다. 일반 계정으로 실행하거나 systemd 설치를 쓰세요." >&2
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && id "$SUDO_USER" >/dev/null 2>&1; then
+    owner_group="$(id -gn "$SUDO_USER")"
+    chown -R "$SUDO_USER:$owner_group" "$DIR" 2>/dev/null || true
+    echo "설치 폴더 소유권을 $SUDO_USER 계정으로 되돌리고 그 계정으로 시작합니다."
+    exec sudo -u "$SUDO_USER" "$DIR/start.sh"
+  fi
+  echo "로컬 모드는 root로 실행하지 않습니다. 일반 계정으로 ./start.sh 를 실행하세요." >&2
   exit 1
 fi
-mkdir -p "$DIR/run" "$LOG_DIR"
+if ! mkdir -p "$DIR/run" "$LOG_DIR" 2>/dev/null \
+   || [ ! -w "$DIR/run" ] || [ ! -w "$LOG_DIR" ] \
+   || { [ -e "$LOG_DIR/$SERVER_LOG" ] && [ ! -w "$LOG_DIR/$SERVER_LOG" ]; } \
+   || { [ -e "$LOG_DIR/$AGENT_LOG" ] && [ ! -w "$LOG_DIR/$AGENT_LOG" ]; } \
+   || { [ -e "$DIR/run/server.pid" ] && [ ! -w "$DIR/run/server.pid" ]; } \
+   || { [ -e "$DIR/run/agent.pid" ] && [ ! -w "$DIR/run/agent.pid" ]; }; then
+  echo "설치 폴더에 쓸 수 없어 시작하지 못했습니다(소유권이 root 등으로 잡혀 있을 수 있습니다): $DIR" >&2
+  echo "아래 명령으로 소유권을 되돌린 뒤 다시 실행하세요:" >&2
+  echo "  sudo chown -R $(id -un):$(id -gn) \"$DIR\"" >&2
+  echo "  ./start.sh" >&2
+  exit 1
+fi
 alive() {
   local pidfile="$DIR/run/$1.pid" pid
   [ -f "$pidfile" ] || return 1
@@ -386,7 +457,8 @@ alive() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 if alive server && alive agent; then
-  echo "이미 실행 중입니다. 접속: http://127.0.0.1:$PORT (상태: ./status.sh)"
+  echo "이미 실행 중입니다. (상태: ./status.sh)"
+  access_hint
   exit 0
 fi
 # 남은 pid 파일 정리 후 시작합니다.
@@ -403,22 +475,14 @@ echo $! > "$DIR/run/agent.pid"
 nohup "$BIN" serve --config "$CONFIG" >> "$LOG_DIR/$SERVER_LOG" 2>&1 &
 echo $! > "$DIR/run/server.pid"
 
-for _ in $(seq 1 40); do
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && break
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -O /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null && break
-  else
-    break
-  fi
-  sleep 1
-done
-if command -v curl >/dev/null 2>&1 && ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+wait_health; health_rc=$?
+if [ "$health_rc" -eq 1 ]; then
   echo "기동에 실패했습니다. 로그를 확인하세요: $LOG_DIR/$SERVER_LOG, $LOG_DIR/$AGENT_LOG" >&2
   tail -n 20 "$LOG_DIR/$SERVER_LOG" "$LOG_DIR/$AGENT_LOG" >&2 || true
   exit 1
 fi
-echo "시작했습니다. 접속: http://127.0.0.1:$PORT (설정: $CONFIG)"
+echo "시작했습니다. 설정: $CONFIG"
+access_hint
 echo "종료: ./stop.sh  상태: ./status.sh  로그: $LOG_DIR/"
 EOS_START_SH
   chmod 0755 "$dir/start.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/start.sh"
@@ -434,6 +498,10 @@ if [ "$MODE" = "systemd" ]; then
     systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
   else
     sudo systemctl stop sunset-linux-manager-server.service sunset-linux-manager-agent.service
+  fi
+  if [ $? -ne 0 ]; then
+    echo "systemd 서비스 종료에 실패했습니다. systemctl status sunset-linux-manager-server 로 확인하세요." >&2
+    exit 1
   fi
   echo "종료했습니다(systemd)."
   exit 0
@@ -478,12 +546,36 @@ if ! "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >/dev/n
   exit 1
 fi
 if [ "$MODE" = "systemd" ]; then
+  if ! command -v systemctl >/dev/null 2>&1 \
+     || ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; then
+    echo "systemd 유닛이 등록돼 있지 않아 재시작할 수 없습니다. sudo ./install.sh --host 로 다시 설치하세요." >&2
+    exit 1
+  fi
   if [ "$(id -u)" -eq 0 ]; then
     systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
   else
     sudo systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
+  if [ $? -ne 0 ]; then
+    echo "systemd 서비스 재시작에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    exit 1
+  fi
   PORT="$("$DIR/sunset-linux-manager" config get --config "$DIR/config.xml" server.port)"
+  healthy=0
+  for _ in $(seq 1 30); do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && { healthy=1; break; }
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null && { healthy=1; break; }
+    else
+      healthy=1; break
+    fi
+    sleep 1
+  done
+  if [ "$healthy" -ne 1 ]; then
+    echo "재시작했지만 헬스 응답이 없습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    exit 1
+  fi
   echo "재시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
   exit 0
 fi
@@ -509,6 +601,12 @@ fi
 PORT="$("$DIR/sunset-linux-manager" config get --config "$CONFIG" server.port 2>/dev/null || echo 8282)"
 LOG_DIR="$("$DIR/sunset-linux-manager" config get --config "$CONFIG" logging.directory 2>/dev/null || echo "$DIR/logs")"
 echo "설정 포트: $PORT"
+HOST="$("$DIR/sunset-linux-manager" config get --config "$CONFIG" server.host 2>/dev/null || echo 0.0.0.0)"
+echo "바인딩 주소: $HOST"
+case "$HOST" in
+  127.0.0.1|localhost|::1)
+    echo "주의: loopback 전용이라 외부에서는 접속할 수 없습니다. 외부 접속은 config.xml의 <host>를 0.0.0.0으로 바꾸고 ./restart.sh 하세요." ;;
+esac
 if "$DIR/sunset-linux-manager" config check --config "$CONFIG" >/dev/null 2>&1; then
   echo "설정 검사: 정상"
 else
@@ -771,8 +869,10 @@ ensure_config() {
 }
 
 print_banner() {
-  local port admin_user seed
+  local port admin_user seed host
   port="$(resolve_port)"
+  host="$(config_get server.host)"
+  host="${host:-0.0.0.0}"
   admin_user="$(config_get server.adminUsername)"
   admin_user="${admin_user:-admin}"
   seed="$(config_get server.seedDemo)"
@@ -780,7 +880,15 @@ print_banner() {
   echo "============================================================"
   echo " SUNSET Linux Manager 설치 완료 ($1)"
   echo " 설치 폴더: $INSTALL_DIR"
-  echo " 접속:     http://localhost:$port"
+  case "$host" in
+    0.0.0.0|"")
+      echo " 접속:     http://<이 서버 IP 또는 도메인>:$port (서버 안에서는 http://127.0.0.1:$port)"
+      echo " 주의:     외부에 열린 상태입니다. 방화벽에서 접속 허용 IP를 제한하세요." ;;
+    127.0.0.1|localhost|::1)
+      echo " 접속:     http://127.0.0.1:$port (loopback 전용, 외부 접속 불가)"
+      echo "           외부 접속이 필요하면 config.xml의 <host>를 0.0.0.0으로 바꾸고 ./restart.sh 하세요." ;;
+    *) echo " 접속:     http://$host:$port" ;;
+  esac
   if [ -n "$NEW_ADMIN_PASSWORD" ]; then
     echo " 관리자:   $admin_user / $NEW_ADMIN_PASSWORD"
     echo " 이 비밀번호는 지금 한 번만 표시됩니다. 로그인 후 즉시 변경하세요."
@@ -824,7 +932,31 @@ run_local() {
   [ "$(uname -s)" = "Linux" ] \
     || die "로컬 실행은 리눅스 전용입니다. Windows 체험은 install.bat(Podman)을 쓰세요."
   if [ "$(id -u)" -eq 0 ]; then
+    # sudo로 로컬 설치를 실행하면 설치 폴더가 root 소유가 돼 이후 일반
+    # 계정으로 시작할 수 없습니다. 소유권을 원래 사용자로 되돌리고 그
+    # 계정으로 다시 실행합니다.
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && id "$SUDO_USER" >/dev/null 2>&1; then
+      chown -R "$SUDO_USER:$(id -gn "$SUDO_USER")" "$INSTALL_DIR" 2>/dev/null || true
+      log "로컬 설치는 일반 계정으로 합니다. $SUDO_USER 계정으로 다시 실행합니다."
+      local reexec_args=(--local --install-dir "$INSTALL_DIR")
+      [ "$DEMO" -eq 1 ] && reexec_args+=(--demo)
+      [ "$RESET" -eq 1 ] && reexec_args+=(--reset)
+      [ "$ASSUME_YES" -eq 1 ] && reexec_args+=(--yes)
+      [ "$FROM_SOURCE" -eq 1 ] && reexec_args+=(--from-source)
+      [ "$SKIP_BUILD" -eq 1 ] && reexec_args+=(--skip-build)
+      [ -n "$VERSION" ] && reexec_args+=(--version "$VERSION")
+      [ -n "$PORT" ] && reexec_args+=(--port "$PORT")
+      exec sudo -u "$SUDO_USER" env \
+        SLM_RELEASE_BASE_URL="$RELEASE_BASE_URL" \
+        SLM_RELEASE_API_URL="$RELEASE_API_URL" \
+        SLM_SOURCE_REPO_URL="$SOURCE_REPO_URL" \
+        bash "$0" "${reexec_args[@]}"
+    fi
     die "로컬 실행은 root로 하지 않습니다(서버/가상 에이전트가 root 실행을 거부합니다). 일반 계정으로 실행하거나 --host 로 설치하세요."
+  fi
+  if [ ! -w "$INSTALL_DIR" ]; then
+    die "설치 폴더에 쓸 수 없습니다(소유권이 root 등으로 잡혀 있을 수 있습니다): $INSTALL_DIR
+  sudo chown -R $(id -un):$(id -gn) \"$INSTALL_DIR\" 후 다시 실행하세요."
   fi
   if [ "$STOP" -eq 1 ]; then
     [ -x "$INSTALL_DIR/stop.sh" ] && "$INSTALL_DIR/stop.sh" || log "실행 중인 프로세스가 없습니다."
