@@ -326,6 +326,245 @@ download_release_binary() {
   DOWNLOADED_BINARY="$dest_dir/sunset-linux-manager"
 }
 
+# --- 실패 진단: 원인 로그·포트 점유·서비스 상태를 그 자리에서 출력합니다 ---
+port_listeners() {
+  # $1=포트
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$1 )" 2>/dev/null | tail -n +2
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | tail -n +2
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -tlnp 2>/dev/null | grep -E "[:.]${1}[[:space:]]" || true
+  fi
+}
+port_listener_pids() {
+  # $1=포트
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$1 )" 2>/dev/null \
+      | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -t -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | sort -u
+  fi
+}
+port_held_by_us() {
+  # $1=포트. 포트를 잡은 프로세스가 우리 서버인지 봅니다.
+  local pid cmd main_pid
+  for pid in $(port_listener_pids "$1"); do
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    case "$cmd" in *sunset-linux-manager*) return 0 ;; esac
+    if [ -f "$INSTALL_DIR/run/server.pid" ] \
+       && [ "$(cat "$INSTALL_DIR/run/server.pid" 2>/dev/null)" = "$pid" ]; then
+      return 0
+    fi
+  done
+  if command -v systemctl >/dev/null 2>&1; then
+    main_pid="$(systemctl show -p MainPID --value \
+      sunset-linux-manager-server.service 2>/dev/null || true)"
+    if [ -n "$main_pid" ] && [ "$main_pid" != "0" ]; then
+      for pid in $(port_listener_pids "$1"); do
+        [ "$pid" = "$main_pid" ] && return 0
+      done
+      if [ -z "$(port_listener_pids "$1")" ] \
+         && systemctl is-active --quiet sunset-linux-manager-server.service 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+check_port_available() {
+  # $1=포트. 다른 프로세스가 잡고 있으면 소유자를 알려주고 1을 반환합니다.
+  local listeners pid
+  listeners="$(port_listeners "$1")"
+  [ -n "$listeners" ] || return 0
+  port_held_by_us "$1" && return 0
+  echo "[install] 포트 $1 를 다른 프로세스가 이미 사용 중입니다:" >&2
+  echo "$listeners" >&2
+  for pid in $(port_listener_pids "$1"); do
+    echo "  pid $pid: $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo '명령 확인 불가')" >&2
+  done
+  echo "[install] 그 프로세스를 종료하거나, config.xml의 <port>를 다른 값으로 바꾸고(또는 --port N) 다시 실행하세요." >&2
+  return 1
+}
+diagnose_failure() {
+  # $1=포트 $2=상황 설명. 원인 분류와 실제 로그를 출력합니다.
+  local port="$1" journal_text="" log_text="" all_text="" f listeners
+  echo "" >&2
+  echo "===== 실패 진단: $2 =====" >&2
+  if command -v journalctl >/dev/null 2>&1 \
+     && [ -f /etc/systemd/system/sunset-linux-manager-server.service ]; then
+    journal_text="$(journalctl -u sunset-linux-manager-server \
+      -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    if [ -z "$journal_text" ] && [ "$(id -u)" -ne 0 ]; then
+      journal_text="$(sudo journalctl -u sunset-linux-manager-server \
+        -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    fi
+  fi
+  for f in "$INSTALL_DIR/logs/server.log" "$INSTALL_DIR/logs/agent.log"; do
+    if [ -f "$f" ]; then
+      log_text="$log_text
+--- $f (최근 30줄) ---
+$(tail -n 30 "$f" 2>/dev/null || sudo tail -n 30 "$f" 2>/dev/null || echo '(읽을 수 없음)')"
+    fi
+  done
+  all_text="$journal_text
+$log_text"
+  echo "[원인 추정]" >&2
+  if printf '%s' "$all_text" | grep -qiE 'address already in use|bind: |listen tcp.*bind'; then
+    echo "포트 $port 가 이미 사용 중입니다. 아래 포트 점유 상태를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'permission denied|operation not permitted|read-only file system'; then
+    echo "권한 문제입니다. 설치 폴더 소유권/권한이 잘못됐을 수 있습니다." >&2
+    echo "install.sh를 다시 실행하면 소유권을 자동으로 복구합니다." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'config\.xml|설정.*올바르지|invalid config'; then
+    echo "설정 파일(config.xml) 오류입니다. 아래 설정 검사 결과를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'agent.*(socket|connect)|에이전트.*(소켓|연결)|dial unix'; then
+    echo "에이전트 기동/연결 실패입니다. 에이전트 로그와 run/agent.sock을 확인하세요." >&2
+  else
+    echo "로그에서 흔한 원인을 특정하지 못했습니다. 아래 실제 로그를 확인하세요." >&2
+  fi
+  echo "" >&2
+  echo "[포트 $port 점유 상태]" >&2
+  listeners="$(port_listeners "$port")"
+  if [ -n "$listeners" ]; then echo "$listeners" >&2; else echo "(리스닝 중인 프로세스 없음)" >&2; fi
+  if command -v systemctl >/dev/null 2>&1 \
+     && [ -f /etc/systemd/system/sunset-linux-manager-server.service ]; then
+    echo "" >&2
+    echo "[서비스 상태]" >&2
+    systemctl --no-pager --full status \
+      sunset-linux-manager-agent.service \
+      sunset-linux-manager-server.service >&2 2>&1 || true
+  fi
+  echo "" >&2
+  echo "[설정 검사]" >&2
+  if [ -x "$INSTALL_DIR/sunset-linux-manager" ]; then
+    "$INSTALL_DIR/sunset-linux-manager" config check \
+      --config "$INSTALL_DIR/config.xml" >&2 2>&1 || true
+  fi
+  echo "" >&2
+  echo "[설치 폴더 권한]" >&2
+  ls -ld "$INSTALL_DIR" "$INSTALL_DIR/config" "$INSTALL_DIR/data/server" \
+    "$INSTALL_DIR/run" "$INSTALL_DIR/logs" >&2 2>&1 || true
+  if [ -n "$journal_text" ]; then
+    echo "" >&2
+    echo "[systemd 저널 최근 로그]" >&2
+    echo "$journal_text" >&2
+  fi
+  if [ -n "$log_text" ]; then
+    echo "" >&2
+    echo "[로그 파일]" >&2
+    echo "$log_text" >&2
+  fi
+  echo "===== 진단 끝 =====" >&2
+  return 0
+}
+
+run_as_user() {
+  # $1=계정, 나머지=명령. root에서는 runuser를 씁니다(sudo -u는
+  # NoNewPrivileges 환경에서 막힐 수 있습니다).
+  local user="$1"; shift
+  if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$user" -- "$@"
+  else
+    sudo -u "$user" "$@"
+  fi
+}
+# sudo로 설치해도 설치 폴더 소유권이 원래 사용자에게 돌아가게 하고,
+# systemd 서비스 계정(sunset-manager)이 폴더에 접근할 수 있게 보장합니다.
+# 소유권이 잘못된 기존 설치를 다시 설치하면 이 함수가 자동 복구합니다.
+fix_host_ownership() {
+  local target_user="" target_group="" parent
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] \
+     && id "$SUDO_USER" >/dev/null 2>&1; then
+    target_user="$SUDO_USER"
+  else
+    local dir_owner
+    dir_owner="$(stat -c %U "$INSTALL_DIR" 2>/dev/null || true)"
+    if [ -n "$dir_owner" ] && [ "$dir_owner" != "root" ] \
+       && id "$dir_owner" >/dev/null 2>&1; then
+      target_user="$dir_owner"
+    fi
+  fi
+  if [ -n "$target_user" ]; then
+    target_group="$(id -gn "$target_user")"
+    # 원래 사용자가 로그와 실행 폴더를 볼 수 있게 전용 그룹에 넣습니다.
+    usermod -aG sunset-manager "$target_user" 2>/dev/null || true
+  fi
+  # 상위 폴더를 서비스 계정이 통과할 수 있게 합니다(홈이 750인 경우 등).
+  parent="$(dirname "$INSTALL_DIR")"
+  while [ "$parent" != "/" ] && [ -n "$parent" ]; do
+    if ! run_as_user sunset-manager test -x "$parent" 2>/dev/null; then
+      if command -v setfacl >/dev/null 2>&1; then
+        setfacl -m u:sunset-manager:--x "$parent" 2>/dev/null || chmod o+x "$parent" 2>/dev/null || true
+      else
+        chmod o+x "$parent" 2>/dev/null || true
+      fi
+      log "서비스 계정이 통과할 수 있게 상위 폴더 권한을 조정했습니다: $parent"
+    fi
+    parent="$(dirname "$parent")"
+  done
+  # 설치 폴더 자체와 사용자가 다루는 파일은 원래 사용자 소유로 되돌립니다.
+  if [ -n "$target_user" ]; then
+    chown "$target_user:sunset-manager" "$INSTALL_DIR" \
+      || die "설치 폴더 소유권 설정에 실패했습니다: $INSTALL_DIR"
+    local f
+    for f in sunset-linux-manager config.xml .install-mode SHA256SUMS \
+             start.sh stop.sh restart.sh status.sh install.sh; do
+      [ -e "$INSTALL_DIR/$f" ] && chown "$target_user:$target_group" "$INSTALL_DIR/$f" 2>/dev/null || true
+    done
+    [ -d "$INSTALL_DIR/systemd" ] \
+      && chown -R "$target_user:$target_group" "$INSTALL_DIR/systemd" 2>/dev/null || true
+    log "설치 폴더 소유권을 $target_user 계정으로 되돌렸습니다: $INSTALL_DIR"
+  else
+    chgrp sunset-manager "$INSTALL_DIR" 2>/dev/null || true
+  fi
+  chmod 2750 "$INSTALL_DIR" || die "설치 폴더 권한 설정에 실패했습니다: $INSTALL_DIR"
+  # 서비스가 쓰는 폴더는 서비스 계정 소유/그룹 쓰기를 보장합니다.
+  chown root:sunset-manager "$INSTALL_DIR/data" 2>/dev/null || true
+  chmod 2750 "$INSTALL_DIR/data" 2>/dev/null || true
+  chown -R sunset-manager:sunset-manager "$INSTALL_DIR/data/server" \
+    || die "데이터 폴더 소유자 설정에 실패했습니다: $INSTALL_DIR/data/server"
+  chown -R root:sunset-manager "$INSTALL_DIR/data/agent" \
+    "$INSTALL_DIR/run" "$INSTALL_DIR/logs" \
+    || die "에이전트 폴더 소유자 설정에 실패했습니다: $INSTALL_DIR"
+  chmod 0750 "$INSTALL_DIR/data/server" "$INSTALL_DIR/data/agent" \
+    || die "데이터 폴더 권한 설정에 실패했습니다: $INSTALL_DIR/data"
+  chmod 2770 "$INSTALL_DIR/run" "$INSTALL_DIR/logs" \
+    || die "실행 폴더 권한 설정에 실패했습니다: $INSTALL_DIR"
+  # 비밀 파일 폴더: root 전용이되 원래 사용자가 모드 파일을 읽을 수 있게
+  # ACL을 주고, ACL이 없으면 통과만 허용합니다(비밀 파일은 0600 유지).
+  chown root:sunset-manager "$INSTALL_DIR/config" 2>/dev/null || true
+  chmod 0750 "$INSTALL_DIR/config" \
+    || die "설정 폴더 권한 설정에 실패했습니다: $INSTALL_DIR/config"
+  if [ -n "$target_user" ] && command -v setfacl >/dev/null 2>&1; then
+    setfacl -m "u:$target_user:r-x" "$INSTALL_DIR/config" 2>/dev/null || true
+    setfacl -m "u:$target_user:r-x" "$INSTALL_DIR/logs" "$INSTALL_DIR/run" 2>/dev/null || true
+    setfacl -d -m "u:$target_user:r-x" "$INSTALL_DIR/logs" 2>/dev/null || true
+  elif [ -n "$target_user" ]; then
+    chmod 0751 "$INSTALL_DIR/config" 2>/dev/null || true
+  fi
+  chown root:root "$INSTALL_DIR/config/server.env" \
+    "$INSTALL_DIR/config/agent.env" 2>/dev/null || true
+  chmod 600 "$INSTALL_DIR/config/server.env" \
+    "$INSTALL_DIR/config/agent.env" 2>/dev/null || true
+  # 서비스 계정 접근을 실제로 검증합니다.
+  if ! run_as_user sunset-manager test -x "$INSTALL_DIR/sunset-linux-manager" \
+     || ! run_as_user sunset-manager test -r "$INSTALL_DIR/config.xml" \
+     || ! run_as_user sunset-manager test -w "$INSTALL_DIR/data/server" \
+     || ! run_as_user sunset-manager test -w "$INSTALL_DIR/run" \
+     || ! run_as_user sunset-manager test -w "$INSTALL_DIR/logs"; then
+    diagnose_failure "${PORT_VALUE:-8282}" \
+      "서비스 계정(sunset-manager)이 설치 폴더에 접근할 수 없습니다"
+    die "서비스 계정(sunset-manager)이 설치 폴더에 접근할 수 없습니다: $INSTALL_DIR (위 진단의 권한 상태를 확인하세요.)"
+  fi
+  if [ -n "$target_user" ]; then
+    if ! run_as_user "$target_user" test -w "$INSTALL_DIR" \
+       || ! run_as_user "$target_user" test -r "$INSTALL_DIR/.install-mode" \
+       || ! run_as_user "$target_user" test -x "$INSTALL_DIR/start.sh"; then
+      die "원래 사용자($target_user)가 설치 폴더를 쓸 수 없습니다: $INSTALL_DIR"
+    fi
+  fi
+}
+
 # --- 실행/종료 스크립트 생성 ----------------------------------------------------
 # 설치 폴더 안에 start/stop/restart/status.sh를 만듭니다.
 # 두 프로세스(서버 비특권, 에이전트)를 함께 다루고 PID 파일로
@@ -336,12 +575,17 @@ generate_control_scripts() {
     || die "설치 폴더를 만들 수 없습니다: $dir (쓰기 권한을 확인하세요.)"
   printf '%s\n' "$mode" > "$dir/config/install-mode" \
     || die "설치 모드 기록에 실패했습니다: $dir/config/install-mode"
+  # 모드는 설치 폴더 최상위에도 둡니다. config/는 root 전용이라 일반
+  # 계정이 읽지 못하면 start.sh가 로컬 모드로 오인하기 때문입니다.
+  printf '%s\n' "$mode" > "$dir/.install-mode" \
+    || die "설치 모드 기록에 실패했습니다: $dir/.install-mode"
+  chmod 0644 "$dir/.install-mode" 2>/dev/null || true
   cat > "$dir/start.sh" <<'EOS_START_SH'
 #!/usr/bin/env bash
 # SUNSET Linux Manager 시작 (설치 폴더 config.xml을 참조합니다)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+MODE="$(cat "$DIR/.install-mode" 2>/dev/null || cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
 BIN="$DIR/sunset-linux-manager"
 CONFIG="$DIR/config.xml"
 # 설정이 잘못됐으면 어느 항목이 문제인지 보여주고 기동을 거부합니다.
@@ -370,8 +614,8 @@ health_ok() {
 }
 wait_health() {
   # 헬스가 실제로 응답할 때만 성공(0). curl/wget이 없으면 2.
-  local i
-  for i in $(seq 1 30); do
+  local _
+  for _ in $(seq 1 30); do
     health_ok && return 0
     [ $? -eq 2 ] && return 2
     sleep 1
@@ -389,15 +633,173 @@ access_hint() {
     *) echo "접속: http://$HOST:$PORT" ;;
   esac
 }
+# --- 실패 진단: 원인 로그·포트 점유·서비스 상태를 그 자리에서 출력합니다 ---
+port_listeners() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$PORT )" 2>/dev/null | tail -n +2
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | tail -n +2
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -tlnp 2>/dev/null | grep -E "[:.]${PORT}[[:space:]]" || true
+  fi
+}
+port_listener_pids() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$PORT )" 2>/dev/null \
+      | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -t -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | sort -u
+  fi
+}
+port_held_by_us() {
+  # 포트를 잡은 프로세스가 우리 서버(바이너리/서비스/PID 파일)인지 봅니다.
+  local pid cmd main_pid
+  for pid in $(port_listener_pids); do
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    case "$cmd" in *sunset-linux-manager*) return 0 ;; esac
+    if [ -f "$DIR/run/server.pid" ] \
+       && [ "$(cat "$DIR/run/server.pid" 2>/dev/null)" = "$pid" ]; then
+      return 0
+    fi
+  done
+  if [ "$MODE" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+    main_pid="$(systemctl show -p MainPID --value \
+      sunset-linux-manager-server.service 2>/dev/null || true)"
+    if [ -n "$main_pid" ] && [ "$main_pid" != "0" ]; then
+      for pid in $(port_listener_pids); do
+        [ "$pid" = "$main_pid" ] && return 0
+      done
+      # PID를 못 읽는 경우(다른 계정 프로세스)에는 서비스가 살아 있으면
+      # 우리 것으로 봅니다.
+      if [ -z "$(port_listener_pids)" ] \
+         && systemctl is-active --quiet sunset-linux-manager-server.service 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+check_port_available() {
+  # 다른 프로세스가 포트를 잡고 있으면 소유자를 알려주고 1을 반환합니다.
+  local listeners
+  listeners="$(port_listeners)"
+  [ -n "$listeners" ] || return 0
+  port_held_by_us && return 0
+  # 일반 계정에서는 ss에 다른 계정 프로세스 pid가 안 보일 수 있습니다.
+  # 헬스 엔드포인트가 우리 형식으로 응답하면 우리 서버로 봅니다.
+  if command -v curl >/dev/null 2>&1 \
+     && curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null \
+        | grep -q '"agent"'; then
+    return 0
+  fi
+  echo "포트 $PORT 를 다른 프로세스가 이미 사용 중입니다:" >&2
+  echo "$listeners" >&2
+  local pid
+  for pid in $(port_listener_pids); do
+    echo "  pid $pid: $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo '명령 확인 불가')" >&2
+  done
+  echo "그 프로세스를 종료하거나, config.xml의 <port>를 다른 값으로 바꾸고 다시 실행하세요." >&2
+  return 1
+}
+diagnose_failure() {
+  # $1=상황 설명. 원인 분류와 실제 로그를 출력합니다.
+  echo "" >&2
+  echo "===== 실패 진단: $1 =====" >&2
+  local journal_text="" log_text="" all_text=""
+  if [ "$MODE" = "systemd" ] && command -v journalctl >/dev/null 2>&1; then
+    journal_text="$(journalctl -u sunset-linux-manager-server \
+      -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    if [ -z "$journal_text" ] && [ "$(id -u)" -ne 0 ]; then
+      journal_text="$(sudo journalctl -u sunset-linux-manager-server \
+        -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    fi
+  fi
+  local f
+  for f in "${LOG_DIR:-$DIR/logs}/${SERVER_LOG:-server.log}" \
+           "${LOG_DIR:-$DIR/logs}/${AGENT_LOG:-agent.log}"; do
+    if [ -f "$f" ]; then
+      log_text="$log_text
+--- $f (최근 30줄) ---
+$(tail -n 30 "$f" 2>/dev/null || sudo tail -n 30 "$f" 2>/dev/null || echo '(읽을 수 없음)')"
+    fi
+  done
+  all_text="$journal_text
+$log_text"
+  echo "[원인 추정]" >&2
+  if printf '%s' "$all_text" | grep -qiE 'address already in use|bind: |listen tcp.*bind'; then
+    echo "포트 $PORT 가 이미 사용 중입니다. 아래 포트 점유 상태를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'permission denied|operation not permitted|read-only file system'; then
+    echo "권한 문제입니다. 설치 폴더 소유권/권한이 잘못됐을 수 있습니다." >&2
+    echo "install.sh를 다시 실행하면 소유권을 자동으로 복구합니다: ./install.sh" >&2
+  elif printf '%s' "$all_text" | grep -qiE 'config\.xml|설정.*올바르지|invalid config'; then
+    echo "설정 파일(config.xml) 오류입니다. 아래 설정 검사 결과를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'agent.*(socket|connect)|에이전트.*(소켓|연결)|dial unix'; then
+    echo "에이전트 기동/연결 실패입니다. 에이전트 로그와 run/agent.sock을 확인하세요." >&2
+  else
+    echo "로그에서 흔한 원인을 특정하지 못했습니다. 아래 실제 로그를 확인하세요." >&2
+  fi
+  echo "" >&2
+  echo "[포트 $PORT 점유 상태]" >&2
+  local listeners
+  listeners="$(port_listeners)"
+  if [ -n "$listeners" ]; then echo "$listeners" >&2; else echo "(리스닝 중인 프로세스 없음)" >&2; fi
+  if [ "$MODE" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+    echo "" >&2
+    echo "[서비스 상태]" >&2
+    systemctl --no-pager --full status \
+      sunset-linux-manager-agent.service \
+      sunset-linux-manager-server.service >&2 2>&1 || true
+  else
+    echo "" >&2
+    echo "[프로세스 상태]" >&2
+    local name pid
+    for name in agent server; do
+      pid="$(cat "$DIR/run/$name.pid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "$name: 실행 중 (pid $pid)" >&2
+      else
+        echo "$name: 중지됨" >&2
+      fi
+    done
+  fi
+  echo "" >&2
+  echo "[설정 검사]" >&2
+  "$BIN" config check --config "$CONFIG" >&2 2>&1 || true
+  echo "" >&2
+  echo "[설치 폴더 권한]" >&2
+  ls -ld "$DIR" "$DIR/config" "$DIR/data/server" "$DIR/run" \
+    "${LOG_DIR:-$DIR/logs}" >&2 2>&1 || true
+  if [ -n "$journal_text" ]; then
+    echo "" >&2
+    echo "[systemd 저널 최근 로그]" >&2
+    echo "$journal_text" >&2
+  fi
+  if [ -n "$log_text" ]; then
+    echo "" >&2
+    echo "[로그 파일]" >&2
+    echo "$log_text" >&2
+  fi
+  echo "===== 진단 끝 =====" >&2
+}
 
 if [ "$MODE" = "systemd" ]; then
   # 유닛이 실제로 등록돼 있을 때만 systemd로 시작합니다. 등록이 없으면
   # 시작했다고 거짓 보고하지 않고 재설치 방법을 안내합니다.
   if ! command -v systemctl >/dev/null 2>&1 \
-     || ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; then
+     || { [ ! -f /etc/systemd/system/sunset-linux-manager-server.service ] \
+          && ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; }; then
     echo "systemd 유닛이 등록돼 있지 않아 시작할 수 없습니다." >&2
     echo "호스트 설치를 다시 하세요: sudo ./install.sh --host" >&2
     echo "systemd 없이 쓰려면: ./install.sh --local" >&2
+    exit 1
+  fi
+  if health_ok; then
+    echo "이미 실행 중입니다(systemd). 설정: $CONFIG"
+    access_hint
+    exit 0
+  fi
+  if ! check_port_available; then
+    diagnose_failure "포트 $PORT 점유로 시작할 수 없습니다"
     exit 1
   fi
   if [ "$(id -u)" -eq 0 ]; then
@@ -406,12 +808,14 @@ if [ "$MODE" = "systemd" ]; then
     sudo systemctl start sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
   if [ $? -ne 0 ]; then
-    echo "systemd 서비스 시작에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    echo "systemd 서비스 시작에 실패했습니다." >&2
+    diagnose_failure "systemd 서비스 시작 실패"
     exit 1
   fi
   wait_health; health_rc=$?
   if [ "$health_rc" -eq 1 ]; then
-    echo "서비스는 시작했지만 헬스 응답이 없습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    echo "서비스는 시작했지만 헬스 응답이 없습니다." >&2
+    diagnose_failure "헬스 체크 실패 (http://127.0.0.1:$PORT/api/health)"
     exit 1
   fi
   echo "시작했습니다(systemd). 설정: $CONFIG"
@@ -438,10 +842,15 @@ if ! mkdir -p "$DIR/run" "$LOG_DIR" 2>/dev/null \
    || { [ -e "$LOG_DIR/$AGENT_LOG" ] && [ ! -w "$LOG_DIR/$AGENT_LOG" ]; } \
    || { [ -e "$DIR/run/server.pid" ] && [ ! -w "$DIR/run/server.pid" ]; } \
    || { [ -e "$DIR/run/agent.pid" ] && [ ! -w "$DIR/run/agent.pid" ]; }; then
-  echo "설치 폴더에 쓸 수 없어 시작하지 못했습니다(소유권이 root 등으로 잡혀 있을 수 있습니다): $DIR" >&2
-  echo "아래 명령으로 소유권을 되돌린 뒤 다시 실행하세요:" >&2
-  echo "  sudo chown -R $(id -un):$(id -gn) \"$DIR\"" >&2
-  echo "  ./start.sh" >&2
+  echo "설치 폴더 소유권이 잘못돼 있어 자동으로 복구합니다: $DIR" >&2
+  if sudo chown -R "$(id -un):$(id -gn)" "$DIR" \
+     && mkdir -p "$DIR/run" "$LOG_DIR" 2>/dev/null \
+     && [ -w "$DIR/run" ] && [ -w "$LOG_DIR" ]; then
+    echo "소유권을 $(id -un) 계정으로 되돌렸습니다. 다시 시작합니다." >&2
+    exec "$DIR/start.sh"
+  fi
+  echo "설치 폴더에 쓸 수 없어 시작하지 못했습니다: $DIR" >&2
+  diagnose_failure "설치 폴더 쓰기 권한 없음"
   exit 1
 fi
 alive() {
@@ -454,6 +863,10 @@ if alive server && alive agent; then
   echo "이미 실행 중입니다. (상태: ./status.sh)"
   access_hint
   exit 0
+fi
+if ! check_port_available; then
+  diagnose_failure "포트 $PORT 점유로 시작할 수 없습니다"
+  exit 1
 fi
 # 남은 pid 파일 정리 후 시작합니다.
 "$DIR/stop.sh" >/dev/null 2>&1 || true
@@ -471,8 +884,8 @@ echo $! > "$DIR/run/server.pid"
 
 wait_health; health_rc=$?
 if [ "$health_rc" -eq 1 ]; then
-  echo "기동에 실패했습니다. 로그를 확인하세요: $LOG_DIR/$SERVER_LOG, $LOG_DIR/$AGENT_LOG" >&2
-  tail -n 20 "$LOG_DIR/$SERVER_LOG" "$LOG_DIR/$AGENT_LOG" >&2 || true
+  echo "기동에 실패했습니다." >&2
+  diagnose_failure "헬스 체크 실패 (http://127.0.0.1:$PORT/api/health)"
   exit 1
 fi
 echo "시작했습니다. 설정: $CONFIG"
@@ -485,7 +898,7 @@ EOS_START_SH
 # SUNSET Linux Manager 종료
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+MODE="$(cat "$DIR/.install-mode" 2>/dev/null || cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
 
 if [ "$MODE" = "systemd" ]; then
   if [ "$(id -u)" -eq 0 ]; then
@@ -533,7 +946,161 @@ EOS_STOP_SH
 # SUNSET Linux Manager 재시작 (config.xml을 다시 읽습니다)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+MODE="$(cat "$DIR/.install-mode" 2>/dev/null || cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+BIN="$DIR/sunset-linux-manager"
+CONFIG="$DIR/config.xml"
+PORT="$("$BIN" config get --config "$CONFIG" server.port 2>/dev/null || echo 8282)"
+LOG_DIR="$("$BIN" config get --config "$CONFIG" logging.directory 2>/dev/null || echo "$DIR/logs")"
+SERVER_LOG="$("$BIN" config get --config "$CONFIG" logging.serverFile 2>/dev/null || echo server.log)"
+AGENT_LOG="$("$BIN" config get --config "$CONFIG" logging.agentFile 2>/dev/null || echo agent.log)"
+# --- 실패 진단: 원인 로그·포트 점유·서비스 상태를 그 자리에서 출력합니다 ---
+port_listeners() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$PORT )" 2>/dev/null | tail -n +2
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | tail -n +2
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -tlnp 2>/dev/null | grep -E "[:.]${PORT}[[:space:]]" || true
+  fi
+}
+port_listener_pids() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -tlnp "( sport = :$PORT )" 2>/dev/null \
+      | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -t -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | sort -u
+  fi
+}
+port_held_by_us() {
+  # 포트를 잡은 프로세스가 우리 서버(바이너리/서비스/PID 파일)인지 봅니다.
+  local pid cmd main_pid
+  for pid in $(port_listener_pids); do
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    case "$cmd" in *sunset-linux-manager*) return 0 ;; esac
+    if [ -f "$DIR/run/server.pid" ] \
+       && [ "$(cat "$DIR/run/server.pid" 2>/dev/null)" = "$pid" ]; then
+      return 0
+    fi
+  done
+  if [ "$MODE" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+    main_pid="$(systemctl show -p MainPID --value \
+      sunset-linux-manager-server.service 2>/dev/null || true)"
+    if [ -n "$main_pid" ] && [ "$main_pid" != "0" ]; then
+      for pid in $(port_listener_pids); do
+        [ "$pid" = "$main_pid" ] && return 0
+      done
+      # PID를 못 읽는 경우(다른 계정 프로세스)에는 서비스가 살아 있으면
+      # 우리 것으로 봅니다.
+      if [ -z "$(port_listener_pids)" ] \
+         && systemctl is-active --quiet sunset-linux-manager-server.service 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+check_port_available() {
+  # 다른 프로세스가 포트를 잡고 있으면 소유자를 알려주고 1을 반환합니다.
+  local listeners
+  listeners="$(port_listeners)"
+  [ -n "$listeners" ] || return 0
+  port_held_by_us && return 0
+  # 일반 계정에서는 ss에 다른 계정 프로세스 pid가 안 보일 수 있습니다.
+  # 헬스 엔드포인트가 우리 형식으로 응답하면 우리 서버로 봅니다.
+  if command -v curl >/dev/null 2>&1 \
+     && curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null \
+        | grep -q '"agent"'; then
+    return 0
+  fi
+  echo "포트 $PORT 를 다른 프로세스가 이미 사용 중입니다:" >&2
+  echo "$listeners" >&2
+  local pid
+  for pid in $(port_listener_pids); do
+    echo "  pid $pid: $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo '명령 확인 불가')" >&2
+  done
+  echo "그 프로세스를 종료하거나, config.xml의 <port>를 다른 값으로 바꾸고 다시 실행하세요." >&2
+  return 1
+}
+diagnose_failure() {
+  # $1=상황 설명. 원인 분류와 실제 로그를 출력합니다.
+  echo "" >&2
+  echo "===== 실패 진단: $1 =====" >&2
+  local journal_text="" log_text="" all_text=""
+  if [ "$MODE" = "systemd" ] && command -v journalctl >/dev/null 2>&1; then
+    journal_text="$(journalctl -u sunset-linux-manager-server \
+      -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    if [ -z "$journal_text" ] && [ "$(id -u)" -ne 0 ]; then
+      journal_text="$(sudo journalctl -u sunset-linux-manager-server \
+        -u sunset-linux-manager-agent -n 60 --no-pager 2>/dev/null || true)"
+    fi
+  fi
+  local f
+  for f in "${LOG_DIR:-$DIR/logs}/${SERVER_LOG:-server.log}" \
+           "${LOG_DIR:-$DIR/logs}/${AGENT_LOG:-agent.log}"; do
+    if [ -f "$f" ]; then
+      log_text="$log_text
+--- $f (최근 30줄) ---
+$(tail -n 30 "$f" 2>/dev/null || sudo tail -n 30 "$f" 2>/dev/null || echo '(읽을 수 없음)')"
+    fi
+  done
+  all_text="$journal_text
+$log_text"
+  echo "[원인 추정]" >&2
+  if printf '%s' "$all_text" | grep -qiE 'address already in use|bind: |listen tcp.*bind'; then
+    echo "포트 $PORT 가 이미 사용 중입니다. 아래 포트 점유 상태를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'permission denied|operation not permitted|read-only file system'; then
+    echo "권한 문제입니다. 설치 폴더 소유권/권한이 잘못됐을 수 있습니다." >&2
+    echo "install.sh를 다시 실행하면 소유권을 자동으로 복구합니다: ./install.sh" >&2
+  elif printf '%s' "$all_text" | grep -qiE 'config\.xml|설정.*올바르지|invalid config'; then
+    echo "설정 파일(config.xml) 오류입니다. 아래 설정 검사 결과를 확인하세요." >&2
+  elif printf '%s' "$all_text" | grep -qiE 'agent.*(socket|connect)|에이전트.*(소켓|연결)|dial unix'; then
+    echo "에이전트 기동/연결 실패입니다. 에이전트 로그와 run/agent.sock을 확인하세요." >&2
+  else
+    echo "로그에서 흔한 원인을 특정하지 못했습니다. 아래 실제 로그를 확인하세요." >&2
+  fi
+  echo "" >&2
+  echo "[포트 $PORT 점유 상태]" >&2
+  local listeners
+  listeners="$(port_listeners)"
+  if [ -n "$listeners" ]; then echo "$listeners" >&2; else echo "(리스닝 중인 프로세스 없음)" >&2; fi
+  if [ "$MODE" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+    echo "" >&2
+    echo "[서비스 상태]" >&2
+    systemctl --no-pager --full status \
+      sunset-linux-manager-agent.service \
+      sunset-linux-manager-server.service >&2 2>&1 || true
+  else
+    echo "" >&2
+    echo "[프로세스 상태]" >&2
+    local name pid
+    for name in agent server; do
+      pid="$(cat "$DIR/run/$name.pid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "$name: 실행 중 (pid $pid)" >&2
+      else
+        echo "$name: 중지됨" >&2
+      fi
+    done
+  fi
+  echo "" >&2
+  echo "[설정 검사]" >&2
+  "$BIN" config check --config "$CONFIG" >&2 2>&1 || true
+  echo "" >&2
+  echo "[설치 폴더 권한]" >&2
+  ls -ld "$DIR" "$DIR/config" "$DIR/data/server" "$DIR/run" \
+    "${LOG_DIR:-$DIR/logs}" >&2 2>&1 || true
+  if [ -n "$journal_text" ]; then
+    echo "" >&2
+    echo "[systemd 저널 최근 로그]" >&2
+    echo "$journal_text" >&2
+  fi
+  if [ -n "$log_text" ]; then
+    echo "" >&2
+    echo "[로그 파일]" >&2
+    echo "$log_text" >&2
+  fi
+  echo "===== 진단 끝 =====" >&2
+}
 if ! "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >/dev/null; then
   "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >&2 || true
   echo "설정 파일이 올바르지 않아 재기동하지 않습니다: $DIR/config.xml" >&2
@@ -541,8 +1108,14 @@ if ! "$DIR/sunset-linux-manager" config check --config "$DIR/config.xml" >/dev/n
 fi
 if [ "$MODE" = "systemd" ]; then
   if ! command -v systemctl >/dev/null 2>&1 \
-     || ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; then
+     || { [ ! -f /etc/systemd/system/sunset-linux-manager-server.service ] \
+          && ! systemctl cat sunset-linux-manager-server.service >/dev/null 2>&1; }; then
     echo "systemd 유닛이 등록돼 있지 않아 재시작할 수 없습니다. sudo ./install.sh --host 로 다시 설치하세요." >&2
+    exit 1
+  fi
+  if ! systemctl is-active --quiet sunset-linux-manager-server.service 2>/dev/null \
+     && ! check_port_available; then
+    diagnose_failure "포트 $PORT 점유로 재시작할 수 없습니다"
     exit 1
   fi
   if [ "$(id -u)" -eq 0 ]; then
@@ -551,10 +1124,10 @@ if [ "$MODE" = "systemd" ]; then
     sudo systemctl restart sunset-linux-manager-agent.service sunset-linux-manager-server.service
   fi
   if [ $? -ne 0 ]; then
-    echo "systemd 서비스 재시작에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    echo "systemd 서비스 재시작에 실패했습니다." >&2
+    diagnose_failure "systemd 서비스 재시작 실패"
     exit 1
   fi
-  PORT="$("$DIR/sunset-linux-manager" config get --config "$DIR/config.xml" server.port)"
   healthy=0
   for _ in $(seq 1 30); do
     if command -v curl >/dev/null 2>&1; then
@@ -567,7 +1140,8 @@ if [ "$MODE" = "systemd" ]; then
     sleep 1
   done
   if [ "$healthy" -ne 1 ]; then
-    echo "재시작했지만 헬스 응답이 없습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요." >&2
+    echo "재시작했지만 헬스 응답이 없습니다." >&2
+    diagnose_failure "재시작 후 헬스 체크 실패 (http://127.0.0.1:$PORT/api/health)"
     exit 1
   fi
   echo "재시작했습니다(systemd). 접속: http://127.0.0.1:$PORT"
@@ -582,7 +1156,7 @@ EOS_RESTART_SH
 # SUNSET Linux Manager 상태 (config.xml 기준)
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-MODE="$(cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
+MODE="$(cat "$DIR/.install-mode" 2>/dev/null || cat "$DIR/config/install-mode" 2>/dev/null || echo local)"
 CONFIG="$DIR/config.xml"
 echo "설치 폴더: $DIR"
 echo "모드: $MODE"
@@ -626,9 +1200,18 @@ if command -v curl >/dev/null 2>&1; then
     echo "헬스: 정상 (http://127.0.0.1:$PORT)"
   else
     echo "헬스: 응답 없음 (http://127.0.0.1:$PORT)"
+    if command -v ss >/dev/null 2>&1; then
+      listeners="$(ss -tlnp "( sport = :$PORT )" 2>/dev/null | tail -n +2)"
+      if [ -n "$listeners" ]; then
+        echo "포트 $PORT 점유 상태:"
+        echo "$listeners"
+      else
+        echo "포트 $PORT 를 리스닝 중인 프로세스가 없습니다(서비스 중지 상태)."
+      fi
+    fi
   fi
 fi
-echo "로그: $LOG_DIR/ (systemd 모드는 journalctl도 함께 보세요)"
+echo "로그: $LOG_DIR/"
 EOS_STATUS_SH
   chmod 0755 "$dir/status.sh" || die "실행 스크립트 권한 설정에 실패했습니다: $dir/status.sh"
 }
@@ -724,12 +1307,8 @@ mk_dir 0750 root sunset-manager "$AGENT_STATE"
 mk_dir 0770 root sunset-manager "$RUN_DIR"
 mk_dir 0770 root sunset-manager "$LOG_DIR"
 mk_dir 0755 root root "$UNIT_DIR"
-if [ -z "$PREFIX" ]; then
-  # 비특권 서버 계정이 설치 폴더를 통과할 수 있게 합니다.
-  chgrp sunset-manager "$INSTALL_DIR" 2>/dev/null || true
-  chmod g+x,o+x "$INSTALL_DIR" 2>/dev/null \
-    || warn "설치 폴더 통과 권한을 바꾸지 못했습니다: $INSTALL_DIR"
-fi
+# 설치 폴더 소유권·서비스 계정 접근은 뒤의 fix_host_ownership이
+# 보장합니다(sudo 설치 후에도 원래 사용자 소유로 되돌림).
 
 # --- 비밀값 (기존 값 보존) -------------------------------------------------------
 AGENT_ENV="$ETC_DIR/agent.env"
@@ -824,9 +1403,6 @@ fi
 "$BINARY" config set --config "$INSTALL_DIR/config.xml" server.seedDemo false >/dev/null
 "$BINARY" config set --config "$INSTALL_DIR/config.xml" server.demoMode false >/dev/null
 chmod 0644 "$INSTALL_DIR/config.xml"
-if [ -z "$PREFIX" ]; then
-  chown root:sunset-manager "$INSTALL_DIR/config.xml" 2>/dev/null || true
-fi
 log "설정 파일: $INSTALL_DIR/config.xml"
 
 # 비밀 파일에는 비밀값만 남깁니다. 나머지 설정은 config.xml이 기준입니다.
@@ -883,7 +1459,9 @@ render_unit() {
   # @INSTALL_DIR@ 자리표시자를 실제 설치 폴더로 바꿉니다(공백 경로 포함).
   local esc
   esc="$(printf '%s' "$INSTALL_DIR" | sed -e 's/\\/\\\\/g' -e 's/[&|]/\\&/g')"
-  sed "s|@INSTALL_DIR@|$esc|g"
+  # EnvironmentFile은 따옴표를 지원하지 않아(경로가 상대 경로로 무시됨)
+  # 공백을 \x20으로 이스케이프합니다.
+  sed "s|@INSTALL_DIR@|$esc|g" | sed '/^EnvironmentFile=/ s/ /\\x20/g'
 }
 write_unit() {
   # $1=유닛 이름. 설치 폴더/systemd/ 에 사본을 만듭니다.
@@ -913,7 +1491,7 @@ User=sunset-manager
 Group=sunset-manager
 # server.env는 0600(root 전용)입니다. systemd가 root로 읽어 주입하므로
 # 비특권 계정으로 실행해도 동작하고, 비밀값이 계정에 노출되지 않습니다.
-EnvironmentFile="@INSTALL_DIR@/config/server.env"
+EnvironmentFile=@INSTALL_DIR@/config/server.env
 WorkingDirectory=@INSTALL_DIR@
 ExecStart="@INSTALL_DIR@/sunset-linux-manager" serve --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
@@ -963,7 +1541,7 @@ Type=simple
 User=root
 Group=sunset-manager
 # agent.env는 root 전용(0600)입니다. 토큰을 서버 외에 노출하지 마세요.
-EnvironmentFile="@INSTALL_DIR@/config/agent.env"
+EnvironmentFile=@INSTALL_DIR@/config/agent.env
 WorkingDirectory=@INSTALL_DIR@
 ExecStart="@INSTALL_DIR@/sunset-linux-manager" agent --config "@INSTALL_DIR@/config.xml"
 Restart=on-failure
@@ -978,7 +1556,8 @@ LimitNOFILE=8192
 # sudo 같은 setuid 명령을 쓸 수 있어야 하기 때문입니다.
 ProtectSystem=strict
 ReadWritePaths=/etc /home "@INSTALL_DIR@/data/agent" "@INSTALL_DIR@/run" "@INSTALL_DIR@/logs"
-InaccessiblePaths=/etc/ssh /etc/sudoers /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /etc/systemd/system
+# '-' 접두사: 없는 경로는 무시합니다(없으면 226/NAMESPACE로 기동 실패).
+InaccessiblePaths=-/etc/ssh -/etc/sudoers -/etc/sudoers.d -/etc/cron.d -/etc/cron.daily -/etc/cron.hourly -/etc/cron.weekly -/etc/cron.monthly -/etc/systemd/system
 ProtectHome=false
 PrivateTmp=true
 ProtectHostname=true
@@ -1012,6 +1591,9 @@ log "실행/종료 스크립트를 만들었습니다: $INSTALL_DIR/{start,stop,
 PORT_VALUE="$("$BIN_DEST" config get --config "$INSTALL_DIR/config.xml" server.port 2>/dev/null || echo 8282)"
 ADMIN_USER_VALUE="$("$BIN_DEST" config get --config "$INSTALL_DIR/config.xml" server.adminUsername 2>/dev/null || echo admin)"
 
+if [ -z "$PREFIX" ]; then
+  fix_host_ownership
+fi
 if [ -n "$PREFIX" ] || [ "$SKIP_SYSTEMD" -eq 1 ]; then
   log "systemd 등록을 건너뜁니다. 수동으로 등록하려면:"
   echo "  sudo install -m 0644 \"$UNIT_DIR/sunset-linux-manager-agent.service\" \"$UNIT_DIR/sunset-linux-manager-server.service\" /etc/systemd/system/"
@@ -1024,9 +1606,20 @@ else
     /etc/systemd/system/sunset-linux-manager-server.service
   systemctl daemon-reload
   systemctl enable sunset-linux-manager-agent.service sunset-linux-manager-server.service >/dev/null
+  if ! systemctl is-active --quiet sunset-linux-manager-server.service 2>/dev/null \
+     && ! check_port_available "$PORT_VALUE"; then
+    diagnose_failure "$PORT_VALUE" "포트 $PORT_VALUE 점유로 기동할 수 없습니다"
+    die "포트 $PORT_VALUE 를 다른 프로세스가 사용 중이라 기동하지 못했습니다. 위 진단을 확인하세요."
+  fi
   # 재실행 시에도 새 바이너리·설정이 반영되도록 항상 재시작합니다.
-  systemctl restart sunset-linux-manager-agent.service
-  systemctl restart sunset-linux-manager-server.service
+  if ! systemctl restart sunset-linux-manager-agent.service; then
+    diagnose_failure "$PORT_VALUE" "에이전트 서비스 기동 실패"
+    die "에이전트 서비스 기동에 실패했습니다. 위 진단을 확인하세요."
+  fi
+  if ! systemctl restart sunset-linux-manager-server.service; then
+    diagnose_failure "$PORT_VALUE" "서버 서비스 기동 실패"
+    die "서버 서비스 기동에 실패했습니다. 위 진단을 확인하세요."
+  fi
 
   log "헬스 체크를 기다립니다: http://127.0.0.1:$PORT_VALUE/api/health"
   HEALTHY=0
@@ -1042,12 +1635,13 @@ else
     sleep 2
   done
   if [ "$HEALTHY" -ne 1 ]; then
-    systemctl --no-pager --full status \
-      sunset-linux-manager-agent.service sunset-linux-manager-server.service >&2 || true
-    die "헬스 체크에 실패했습니다. journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent 로 로그를 확인하세요."
+    diagnose_failure "$PORT_VALUE" "헬스 체크 실패 (http://127.0.0.1:$PORT_VALUE/api/health)"
+    die "헬스 체크에 실패했습니다. 위 진단의 원인 로그를 확인하세요."
   fi
-  [ -S "$RUN_DIR/agent.sock" ] \
-    || die "에이전트 소켓이 없습니다: $RUN_DIR/agent.sock (journalctl -u sunset-linux-manager-agent 확인)"
+  if [ ! -S "$RUN_DIR/agent.sock" ]; then
+    diagnose_failure "$PORT_VALUE" "에이전트 소켓 없음: $RUN_DIR/agent.sock"
+    die "에이전트 소켓이 없습니다: $RUN_DIR/agent.sock (위 진단 확인)"
+  fi
   log "헬스 체크 통과 (에이전트 소켓 확인)."
 fi
 
@@ -1067,6 +1661,6 @@ echo " 주의: 외부에 열린 상태입니다. 방화벽에서 접속 허용 I
 echo " 가능하면 앞단에 TLS 리버스 프록시를 두세요(docs/deployment.md)."
 echo " 설정:   $INSTALL_DIR/config.xml (고친 뒤 ./restart.sh)"
 echo " 시작/종료: $INSTALL_DIR/start.sh , $INSTALL_DIR/stop.sh (restart/status도 있음)"
-echo " 로그:   $LOG_DIR/ 와 journalctl -u sunset-linux-manager-server -u sunset-linux-manager-agent"
+echo " 로그:   $LOG_DIR/ (실패 시 진단이 자동 출력됩니다)"
 echo " 제거:   서비스 종료 후 설치 폴더를 지우세요 (저장소가 있으면 sudo scripts/uninstall.sh)"
 echo "============================================================"
