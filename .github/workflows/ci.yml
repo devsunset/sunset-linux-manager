@@ -137,7 +137,6 @@ jobs:
             "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
           (cd "$WORK/release/download/v9.9.9" && \
             sha256sum sunset-linux-manager-v9.9.9-linux-amd64 > SHA256SUMS)
-          printf '{"tag_name":"v9.9.9"}' > "$WORK/release/latest.json"
           python3 -m http.server 18766 --directory "$WORK/release" \
             > "$WORK/http.log" 2>&1 &
           echo $! > "$WORK/http.pid"
@@ -145,8 +144,7 @@ jobs:
           cp install.sh "$WORK/empty folder/install.sh"
           cd "$WORK/empty folder"
           SLM_RELEASE_BASE_URL="http://127.0.0.1:18766" \
-          SLM_RELEASE_API_URL="http://127.0.0.1:18766/latest.json" \
-            bash install.sh --local --port 8283 > "$WORK/setup.log" 2>&1
+            bash install.sh --local --port 8283 --version v9.9.9 > "$WORK/setup.log" 2>&1
           cat "$WORK/setup.log"
           test -x ./sunset-linux-manager
           test -z "$(ls sunset-linux-manager-v*-linux-* 2>/dev/null)"
@@ -294,14 +292,17 @@ jobs:
           chmod 0755 "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64"
           (cd "$WORK/release/download/v9.9.9" && \
             sha256sum sunset-linux-manager-v9.9.9-linux-amd64 > SHA256SUMS)
-          printf '{"tag_name":"v9.9.9"}' > "$WORK/release/latest.json"
           python3 -m http.server 18765 --directory "$WORK/release" \
             > "$WORK/http.log" 2>&1 &
           echo $! > "$WORK/http.pid"
           sleep 2
           export SLM_RELEASE_BASE_URL="http://127.0.0.1:18765"
-          export SLM_RELEASE_API_URL="http://127.0.0.1:18765/latest.json"
-          # 최신 릴리스 조회 + 다운로드 + 체크섬 검증
+          # 기본 버전(v1.0.0) 고정 다운로드 + 체크섬 검증
+          mkdir -p "$WORK/release/download/v1.0.0"
+          cp "$WORK/release/download/v9.9.9/sunset-linux-manager-v9.9.9-linux-amd64" \
+            "$WORK/release/download/v1.0.0/sunset-linux-manager-v1.0.0-linux-amd64"
+          (cd "$WORK/release/download/v1.0.0" && \
+            sha256sum sunset-linux-manager-v1.0.0-linux-amd64 > SHA256SUMS)
           bash scripts/host-install.sh --download-only --out "$WORK/out"
           test -x "$WORK/out/sunset-linux-manager"
           "$WORK/out/sunset-linux-manager" | grep -q 'v9.9.9'

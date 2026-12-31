@@ -56,7 +56,7 @@
 ```bash
 mkdir sunset-linux-manager && cd sunset-linux-manager
 curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/install.sh -o install.sh
-bash install.sh                  # 최신 릴리스 다운로드 설치+기동
+bash install.sh                  # v1.0.0 다운로드 설치+기동
 bash install.sh --version v1.0.0 # 특정 버전 고정 설치
 ./start.sh    # 시작 (systemd 모드에서는 systemctl 위임)
 ./stop.sh     # 종료
@@ -75,14 +75,14 @@ systemd가 없으면 로컬 실행(가상 계정 mock)합니다. 경로에 공�
 테스트 통과 후 amd64/arm64 바이너리, 설치 스크립트, SHA256SUMS를
 만들어 올립니다. 네트워크가 막혀 다운로드에 실패하면 스크립트가
 그 사실을 명확히 알리고 소스 빌드 설치를 안내합니다. 미러를 쓰려면
-`SLM_RELEASE_BASE_URL`/`SLM_RELEASE_API_URL` 환경변수로 주소를
+`SLM_RELEASE_BASE_URL` 환경변수로 주소를
 바꿀 수 있습니다.
 
 단계별로 하려면(저장소 체크아웃 기준):
 
 ```bash
 scripts/host-install.sh --download-only  # 실행 폴더에 다운로드+체크섬 검증만
-sudo scripts/host-install.sh             # 최신 릴리스 다운로드 호스트 설치
+sudo scripts/host-install.sh             # v1.0.0 다운로드 호스트 설치
 sudo scripts/host-install.sh --version v1.0.0   # 버전 고정
 sudo scripts/host-install.sh --binary ./sunset-linux-manager  # 받은 바이너리 설치
 sudo scripts/host-install.sh --port 8282        # 포트 지정
@@ -128,7 +128,7 @@ sudo scripts/host-install.sh --from-source   # 빌드+호스트 설치를 한 �
 
 재실행은 멱등합니다. 기존 비밀값·데이터와 수동 설정은 보존되고,
 새 바이너리와 설정이 반영되도록 서비스를 재시작한 뒤 헬스 체크까지
-확인합니다. 업그레이드도 같은 절차입니다(최신 릴리스 다운로드 또는
+확인합니다. 업그레이드도 같은 절차입니다(v1.0.0 다운로드 또는
 새 바이너리 빌드 후 재실행). 문제가 생기면 설치 폴더의
 `sunset-linux-manager.bak`으로 되돌리고 `./restart.sh`를 실행하세요.
 설치 폴더를 옮기면 경로가 바뀌므로, 옮긴 뒤 설치 스크립트를 다시

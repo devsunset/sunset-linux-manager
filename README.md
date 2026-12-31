@@ -104,7 +104,7 @@
 ```bash
 mkdir sunset-linux-manager && cd sunset-linux-manager
 curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/install.sh -o install.sh
-bash install.sh                  # 최신 릴리스 다운로드 설치+기동
+bash install.sh                  # v1.0.0 다운로드 설치+기동
 bash install.sh --version v1.0.0 # 특정 버전 고정 설치
 ./start.sh    # 시작
 ./stop.sh     # 종료

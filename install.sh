@@ -66,7 +66,7 @@ VERSION="${SLM_VERSION:-}"
 PORT=""
 NEW_ADMIN_PASSWORD=""
 RELEASE_BASE_URL="${SLM_RELEASE_BASE_URL:-https://github.com/devsunset/sunset-linux-manager/releases}"
-RELEASE_API_URL="${SLM_RELEASE_API_URL:-https://api.github.com/repos/devsunset/sunset-linux-manager/releases/latest}"
+DEFAULT_VERSION="v1.0.0"
 SOURCE_REPO_URL="${SLM_SOURCE_REPO_URL:-https://github.com/devsunset/sunset-linux-manager.git}"
 
 log() { echo "[install] $*"; }
@@ -231,19 +231,13 @@ normalize_version() {
 }
 
 resolve_release_tag() {
+  # 버전은 v1.0.0으로 고정합니다. 최신 릴리스 API 조회 없이
+  # 바로 내려받으므로 API 호출 제한에 걸리지 않습니다.
   if [ -n "$VERSION" ]; then
     normalize_version "$VERSION"
-    return 0
+  else
+    echo "$DEFAULT_VERSION"
   fi
-  local body tag
-  body="$(fetch_stdout "$RELEASE_API_URL")" \
-    || die "최신 릴리스 정보를 가져오지 못했습니다($RELEASE_API_URL). 네트워크·프록시를 확인하거나, --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
-  tag="$(printf '%s' "$body" \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | head -n 1)"
-  [ -n "$tag" ] \
-    || die "최신 릴리스 태그를 찾지 못했습니다. --version vX.Y.Z 로 버전을 고정하거나, --from-source 로 소스 빌드 설치를 쓰세요."
-  normalize_version "$tag"
 }
 
 sha256_of() {
@@ -290,7 +284,8 @@ download_release_binary() {
   local dest_dir="$1" arch tag asset base tmp expected actual
   arch="$(host_arch)"
   [ -n "$arch" ] || die "지원하지 않는 아키텍처입니다: $(uname -m) (amd64/arm64만 릴리스 바이너리를 제공합니다). --from-source 로 소스 빌드 설치를 쓰세요."
-  tag="$(resolve_release_tag)"
+  tag="$(resolve_release_tag)" || die "릴리스 버전을 확인할 수 없습니다."
+  [ -n "$tag" ] || die "릴리스 버전을 확인할 수 없습니다."
   asset="sunset-linux-manager-$tag-linux-$arch"
   base="${RELEASE_BASE_URL%/}/download/$tag"
   tmp="$(mktemp -d)"
@@ -948,7 +943,6 @@ run_local() {
       [ -n "$PORT" ] && reexec_args+=(--port "$PORT")
       exec sudo -u "$SUDO_USER" env \
         SLM_RELEASE_BASE_URL="$RELEASE_BASE_URL" \
-        SLM_RELEASE_API_URL="$RELEASE_API_URL" \
         SLM_SOURCE_REPO_URL="$SOURCE_REPO_URL" \
         bash "$0" "${reexec_args[@]}"
     fi

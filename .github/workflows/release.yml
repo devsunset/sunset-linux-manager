@@ -137,7 +137,7 @@ jobs:
 
           \`\`\`bash
           curl -fsSL https://raw.githubusercontent.com/devsunset/sunset-linux-manager/main/install.sh -o install.sh
-          bash install.sh                  # 최신 릴리스 다운로드 설치+기동
+          bash install.sh                  # v1.0.0 다운로드 설치+기동
           bash install.sh --version $TAG   # 이 버전으로 고정 설치
           ./start.sh ./stop.sh ./restart.sh ./status.sh
           \`\`\`
